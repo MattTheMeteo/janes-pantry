@@ -21,10 +21,10 @@
 		<h1>Tuck a recipe<br />into the box.</h1>
 		<p>
 			Choose one recipe card, clipping, or PDF. It will wait in the activity queue and be
-			read the next time the home computer is running.
+			read the next time the local AI model is running.
 		</p>
 		<p class="small-print">
-			Photos stay private. Reading happens on our home computer, not an outside service.
+			Photos stay private. Reading happens with our local AI model, not an outside service.
 		</p>
 	</section>
 

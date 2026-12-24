@@ -1,7 +1,7 @@
 # Jane's Pantry web app
 
 Family-first SvelteKit app deployed on Cloudflare Workers, using D1 for recipes/jobs
-and R2 for uploaded files. OCR still runs on the home GPU through a local Python worker.
+and R2 for uploaded files. OCR runs locally through the local AI model and a Python worker.
 
 ## Local development
 
@@ -74,7 +74,7 @@ cf deploy
 Set `WORKER_TOKEN` as a Worker secret, apply `migrations/0001_init.sql` to the production
 D1 database, and protect the site with Cloudflare Access (restrict it to family emails).
 
-For production worker runs on the home GPU machine:
+For production worker runs on the machine running the local AI model:
 
 ```bash
 uv run janes-pantry-worker \

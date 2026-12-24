@@ -34,7 +34,7 @@
 		<h1>Grandma's recipes,<br />kept close.</h1>
 		<p class="lede">
 			The family recipe box, gathered in one place. Add a photo of a card or clipping, and
-			the home computer will read it for you.
+			the local AI model will read it for you.
 		</p>
 		<div class="hero-actions">
 			<a class="btn" href="/upload">Add a recipe</a>
@@ -42,7 +42,7 @@
 		</div>
 		{#if pendingJobs > 0}
 			<p class="pending-note">
-				{pendingJobs} recipe{pendingJobs === 1 ? '' : 's'} waiting to be read at home.
+				{pendingJobs} recipe{pendingJobs === 1 ? '' : 's'} waiting to be read by the local AI model.
 			</p>
 		{/if}
 	</div>
@@ -84,7 +84,7 @@
 			<h2>The recipe box is empty</h2>
 			<p>
 				Upload a photo of a recipe card, clipping, or PDF. It will wait in the activity
-				queue until the home computer reads it.
+				queue until the local AI model reads it.
 			</p>
 			<a class="btn" href="/upload">Add the first recipe</a>
 		</div>

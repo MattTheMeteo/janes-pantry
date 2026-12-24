@@ -12,7 +12,7 @@
 <svelte:head>
 	<link rel="icon" href={favicon} />
 	<title>Jane's Pantry</title>
-	<meta name="description" content="A private family recipe box, read at home." />
+	<meta name="description" content="A private family recipe box, read by our local AI model." />
 </svelte:head>
 
 <div class="site-frame">
@@ -43,8 +43,8 @@
 				Jane's Pantry
 			</span>
 			<span class="footer-note">
-				A family recipe box. Photos are stored privately and read at home, never sent to a
-				hosted OCR service.
+				A family recipe box. Photos are stored privately and read by our local AI model, never
+				sent to a hosted OCR service.
 			</span>
 		</div>
 	</footer>

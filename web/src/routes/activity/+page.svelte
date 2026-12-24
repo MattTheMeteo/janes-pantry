@@ -24,7 +24,7 @@
 		<div>
 			<h1>The reading queue</h1>
 			<p>
-				Uploaded recipes wait here while the home computer reads them. This page refreshes
+				Uploaded recipes wait here while the local AI model reads them. This page refreshes
 				while something is waiting.
 			</p>
 		</div>
@@ -33,8 +33,8 @@
 
 	{#if data.uploaded > 0}
 		<div class="queued-note" role="status">
-			Added {data.uploaded} file{data.uploaded === 1 ? '' : 's'} to the queue. The home
-			computer will pick {data.uploaded === 1 ? 'it' : 'them'} up when it is running.
+			Added {data.uploaded} file{data.uploaded === 1 ? '' : 's'} to the queue. The local AI
+			model will pick {data.uploaded === 1 ? 'it' : 'them'} up when it is running.
 		</div>
 	{/if}
 
@@ -59,7 +59,7 @@
 
 	{#if active > 0}
 		<p class="worker-hint">
-			Nothing moving? Start the local worker on the home computer:
+			Nothing moving? Start the local OCR worker:
 			<code>uv run python -m janes_pantry.cloud_worker --url &lt;site-url&gt;</code>
 		</p>
 	{/if}
@@ -89,9 +89,9 @@
 							{:else if job.status === 'done'}
 								<span class="job-meta">Recipe is ready to read</span>
 							{:else if job.status === 'processing'}
-								<span class="job-meta">Being read on the home computer</span>
+								<span class="job-meta">Being read by the local AI model</span>
 							{:else if job.status === 'queued'}
-								<span class="job-meta">Waiting for the home computer</span>
+								<span class="job-meta">Waiting for the local AI model</span>
 							{:else}
 								<span class="job-meta">Could not be read</span>
 							{/if}
