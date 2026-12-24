@@ -26,7 +26,7 @@
 			<h1 class="serif">Activity</h1>
 			<p>Watch uploaded cards move through the home OCR worker.</p>
 		</div>
-		<a class="btn" href="/upload">↑ Add recipe cards</a>
+		<a class="btn" href="/upload">↑ Add a recipe card</a>
 	</div>
 
 	{#if data.uploaded > 0}

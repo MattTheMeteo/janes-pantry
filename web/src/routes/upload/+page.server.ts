@@ -17,7 +17,11 @@ export const actions: Actions = {
 			.filter((entry): entry is File => entry instanceof File && entry.size > 0);
 
 		if (files.length === 0) {
-			return fail(400, { error: 'Choose at least one image or PDF to upload.' });
+			return fail(400, { error: 'Choose an image or PDF to upload.' });
+		}
+
+		if (files.length > 1) {
+			return fail(400, { error: 'Please upload one recipe at a time for now.' });
 		}
 
 		for (const file of files) {

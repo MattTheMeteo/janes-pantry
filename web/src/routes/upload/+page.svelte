@@ -17,10 +17,10 @@
 <div class="upload-shell">
 	<div class="heading">
 		<div class="eyebrow">Add to the recipe box</div>
-		<h1 class="serif">Upload recipe cards</h1>
+		<h1 class="serif">Upload a recipe card</h1>
 		<p>
-			Choose one or many photos or PDFs. They’ll go into the activity queue and be read the next
-			time the home OCR worker is running.
+			Choose one photo or PDF. It’ll go into the activity queue and be read the next time the
+			home OCR worker is running.
 		</p>
 	</div>
 
@@ -32,13 +32,12 @@
 		<label class="dropzone">
 			<span class="drop-icon">↑</span>
 			<span class="drop-copy">
-				<strong>Drop or choose recipe cards</strong>
-				<span>JPG, PNG, HEIC, TIFF, WebP, BMP, or PDF · up to 50 MB each</span>
+				<strong>Drop or choose a recipe card</strong>
+				<span>JPG, PNG, HEIC, TIFF, WebP, BMP, or PDF · up to 50 MB</span>
 			</span>
 			<input
 				type="file"
 				name="files"
-				multiple
 				accept=".jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff,.heic,.heif,.pdf,image/*,application/pdf"
 				required
 				onchange={onFilesChange}

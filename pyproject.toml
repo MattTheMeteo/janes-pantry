@@ -19,6 +19,7 @@ dependencies = [
 [project.scripts]
 janes-pantry = "janes_pantry.run_ocr:main"
 janes-pantry-worker = "janes_pantry.cloud_worker:main"
+janes-pantry-seed = "janes_pantry.seed_remote:main"
 
 [build-system]
 requires = ["uv_build>=0.13.14,<0.14.0"]

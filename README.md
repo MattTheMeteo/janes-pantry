@@ -38,6 +38,22 @@ Results are written to the output directory:
 
 Multi-page PDFs use `<stem>_page_<n>` prefixes.
 
+## Batch seed to the website backend
+
+Process a directory locally with PaddleOCR-VL, upload originals to R2, and upsert
+recipes/blocks into the production D1 database:
+
+```bash
+set -a; . ~/.config/cloudflare/janes-pantry-opentofu.env; set +a
+uv run janes-pantry-seed /path/to/photos \
+  --account-id <account-id> \
+  --database-id <d1-database-id> \
+  --bucket janes-pantry-uploads
+```
+
+The Cloudflare API token comes from `CLOUDFLARE_API_TOKEN`; no credentials are stored in
+the repo. Seeded recipes use deterministic IDs so rerunning updates instead of duplicating.
+
 ## Development
 
 ```bash

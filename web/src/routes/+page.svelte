@@ -31,7 +31,7 @@
 			home computer and keeps every recipe neatly in one place.
 		</p>
 		<div class="hero-actions">
-			<a class="btn" href="/upload">↑ Add recipe cards</a>
+			<a class="btn" href="/upload">↑ Add a recipe card</a>
 			<a class="btn secondary" href="/activity">
 				View activity{pendingJobs > 0 ? ` (${pendingJobs})` : ''}
 			</a>

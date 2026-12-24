@@ -49,7 +49,7 @@ Git.
 
 - `/` — recipe box, search, recently uploaded recipes
 - `/recipes/[id]` — recipe detail with original card image and OCR blocks
-- `/upload` — multi-file upload for images, HEIC, and PDFs
+- `/upload` — single-file recipe upload for family use (one file per submission)
 - `/activity` — upload queue and job status
 - `/api/recipes/[id]/image` — original image from R2
 - `/api/recipes/[id]/markdown` — downloadable Markdown
