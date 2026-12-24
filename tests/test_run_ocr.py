@@ -93,6 +93,20 @@ def _make_pdf(path: Path, page_count: int = 2) -> Path:
     return path
 
 
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("Mix - Bake  $ 350^{d} $ - 45 mins", "Mix - Bake  350° - 45 mins"),
+        ("Bake 350^{\\circ} until golden", "Bake 350° until golden"),
+        ("one $ 10\\frac{1}{4} $-ounce can", "one 10 1/4-ounce can"),
+        ("$ \\frac{2}{3} $ cup instant potato flakes", "2/3 cup instant potato flakes"),
+        ("$ 1\\frac{1}{2} $ cups minced mushrooms", "1 1/2 cups minced mushrooms"),
+    ],
+)
+def test_normalize_ocr_text(raw: str, expected: str) -> None:
+    assert run_ocr.normalize_ocr_text(raw) == expected
+
+
 @pytest.mark.parametrize("value", [1, 4096])
 def test_validate_max_new_tokens_accepts_positive_ints(value: int) -> None:
     assert run_ocr.validate_max_new_tokens(value) == value

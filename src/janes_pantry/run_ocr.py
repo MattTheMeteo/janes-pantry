@@ -32,6 +32,7 @@ from . import (
     initialize_ocr_database,
     logger,
     make_log_path,
+    normalize_ocr_text,
     open_prepared_pages,
     save_ocr_result,
     validate_max_new_tokens,
@@ -116,7 +117,7 @@ def _ocr_prepared_page(
         bbox = block.get("block_bbox") or []
         lines.append(
             {
-                "text": str(content).strip(),
+                "text": normalize_ocr_text(str(content).strip()),
                 "label": str(block.get("block_label") or ""),
                 "order": block.get("block_order"),
                 "box": [int(value) for value in bbox],
@@ -146,7 +147,10 @@ def _ocr_prepared_page(
         res.save_to_json(str(output_dir / f"{prefix}_res.json"))
         markdown_path = output_dir / f"{prefix}.md"
         res.save_to_markdown(str(markdown_path))
-        markdown = markdown_path.read_text(encoding="utf-8")
+        raw_markdown = markdown_path.read_text(encoding="utf-8")
+        markdown = normalize_ocr_text(raw_markdown)
+        if markdown != raw_markdown:
+            markdown_path.write_text(markdown, encoding="utf-8")
         save_ocr_result(
             output_dir / SQLITE_FILENAME,
             input_path=str(page.source_path),

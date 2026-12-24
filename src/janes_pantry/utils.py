@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sqlite3
 from collections.abc import Generator, Iterable, Iterator
 from contextlib import contextmanager
@@ -39,6 +40,30 @@ SQLITE_FILENAME = "ocr_results.db"
 _no_redundant_copy_installed = False
 _truncation_monitor_installed = False
 _heif_opener_registered = False
+
+_FRACTION_MATH_RE = re.compile(
+    r"\$\s*(\d+)?\s*\\frac\s*\{\s*(\d+)\s*\}\s*\{\s*(\d+)\s*\}\s*\$"
+)
+_DEGREE_MATH_RE = re.compile(
+    r"\$\s*(\d+(?:\.\d+)?)\s*\^\s*\{\s*(?:d|o|\\circ|\\degree)\s*\}\s*\$"
+)
+_DEGREE_PLAIN_RE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*\^\s*\{\s*(?:d|o|\\circ|\\degree)\s*\}"
+)
+
+
+def normalize_ocr_text(text: str) -> str:
+    """Clean harmless VLM math formatting such as fractions and degree signs."""
+
+    def fraction_replacement(match: re.Match[str]) -> str:
+        whole, numerator, denominator = match.groups()
+        value = f"{numerator}/{denominator}"
+        return f"{whole} {value}" if whole else value
+
+    text = _FRACTION_MATH_RE.sub(fraction_replacement, text)
+    text = _DEGREE_MATH_RE.sub(lambda match: f"{match.group(1)}°", text)
+    text = _DEGREE_PLAIN_RE.sub(lambda match: f"{match.group(1)}°", text)
+    return text
 
 
 @dataclass(frozen=True)
