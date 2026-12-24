@@ -20,56 +20,58 @@
 </svelte:head>
 
 <div class="activity-shell">
-	<div class="top">
+	<div class="activity-head">
 		<div>
-			<div class="eyebrow">Upload queue</div>
-			<h1 class="serif">Activity</h1>
-			<p>Watch uploaded cards move through the home OCR worker.</p>
+			<h1>The reading queue</h1>
+			<p>
+				Uploaded recipes wait here while the home computer reads them. This page refreshes
+				while something is waiting.
+			</p>
 		</div>
-		<a class="btn" href="/upload">↑ Add a recipe card</a>
+		<a class="btn" href="/upload">Add a recipe</a>
 	</div>
 
 	{#if data.uploaded > 0}
-		<div class="queued-notice" role="status">
-			Added {data.uploaded} file{data.uploaded === 1 ? '' : 's'} to the queue. The home OCR worker
-			will pick {data.uploaded === 1 ? 'it' : 'them'} up when it is running.
+		<div class="queued-note" role="status">
+			Added {data.uploaded} file{data.uploaded === 1 ? '' : 's'} to the queue. The home
+			computer will pick {data.uploaded === 1 ? 'it' : 'them'} up when it is running.
 		</div>
 	{/if}
 
-	<div class="stat-grid">
-		<div class="stat card">
-			<span class="stat-number">{data.counts.queued}</span>
-			<span class="stat-label">Queued</span>
+	<div class="ledger-strip">
+		<div class="ledger-cell">
+			<span class="ledger-label">Waiting</span>
+			<strong>{data.counts.queued}</strong>
 		</div>
-		<div class="stat card">
-			<span class="stat-number">{data.counts.processing}</span>
-			<span class="stat-label">Processing</span>
+		<div class="ledger-cell">
+			<span class="ledger-label">Being read</span>
+			<strong>{data.counts.processing}</strong>
 		</div>
-		<div class="stat card">
-			<span class="stat-number">{data.counts.done}</span>
-			<span class="stat-label">Done</span>
+		<div class="ledger-cell">
+			<span class="ledger-label">Finished</span>
+			<strong>{data.counts.done}</strong>
 		</div>
-		<div class="stat card">
-			<span class="stat-number">{data.counts.failed}</span>
-			<span class="stat-label">Failed</span>
+		<div class="ledger-cell">
+			<span class="ledger-label">Needs attention</span>
+			<strong>{data.counts.failed}</strong>
 		</div>
 	</div>
 
 	{#if active > 0}
-		<div class="worker-hint">
-			<strong>Worker is idle?</strong> Start the local OCR worker on the GPU machine:
-			<code>uv run python -m janes_pantry.cloud_worker --url &lt;this-site-url&gt;</code>
-		</div>
+		<p class="worker-hint">
+			Nothing moving? Start the local worker on the home computer:
+			<code>uv run python -m janes_pantry.cloud_worker --url &lt;site-url&gt;</code>
+		</p>
 	{/if}
 
 	{#if data.jobs.length === 0}
-		<div class="card empty-state">
-			<h2>Nothing in the queue yet</h2>
-			<p>Upload a recipe card or PDF and its processing status will show up here.</p>
-			<a class="btn" href="/upload">Upload recipes</a>
+		<div class="empty-state">
+			<h2>No recipes waiting</h2>
+			<p>Upload a recipe card or PDF and its progress will appear here.</p>
+			<a class="btn" href="/upload">Add a recipe</a>
 		</div>
 	{:else}
-		<div class="jobs card">
+		<div class="jobs-ledger">
 			<div class="job-row job-head">
 				<span>File</span>
 				<span>Status</span>
@@ -84,10 +86,14 @@
 							<strong>{job.filename}</strong>
 							{#if job.error}
 								<span class="error-text">{job.error}</span>
+							{:else if job.status === 'done'}
+								<span class="job-meta">Recipe is ready to read</span>
+							{:else if job.status === 'processing'}
+								<span class="job-meta">Being read on the home computer</span>
+							{:else if job.status === 'queued'}
+								<span class="job-meta">Waiting for the home computer</span>
 							{:else}
-								<span class="job-meta">
-									{job.status === 'done' ? 'OCR complete' : job.status === 'processing' ? 'Reading on home GPU…' : job.status === 'queued' ? 'Waiting for worker' : 'Failed'}
-								</span>
+								<span class="job-meta">Could not be read</span>
 							{/if}
 						</div>
 					</div>
@@ -97,9 +103,9 @@
 					<div class="when">{when(job.created_at)}</div>
 					<div class="job-action">
 						{#if job.status === 'done' && job.recipe_id}
-							<a class="open-link" href={`/recipes/${job.recipe_id}`}>Open →</a>
+							<a class="open-link" href={`/recipes/${job.recipe_id}`}>Open recipe</a>
 						{:else}
-							<span class="muted">—</span>
+							<span class="dash">—</span>
 						{/if}
 					</div>
 				</div>
@@ -114,88 +120,99 @@
 		gap: 20px;
 	}
 
-	.top {
+	.activity-head {
 		display: flex;
 		align-items: end;
 		justify-content: space-between;
-		gap: 20px;
-		margin-bottom: 4px;
+		gap: 28px;
+		margin-bottom: 2px;
 	}
 
 	h1 {
-		font-size: clamp(38px, 5vw, 54px);
+		font-family: var(--display);
+		font-size: clamp(40px, 5vw, 64px);
+		line-height: 1;
 		font-weight: 500;
-		letter-spacing: -0.03em;
-		margin: 12px 0 6px;
+		letter-spacing: -0.035em;
+		margin: 0 0 12px;
 	}
 
-	.top p {
+	.activity-head p {
 		margin: 0;
+		max-width: 52ch;
 		color: var(--muted);
 		font-size: 15px;
+		line-height: 1.6;
 	}
 
-	.queued-notice,
-	.worker-hint {
+	.queued-note {
 		padding: 12px 15px;
-		border-radius: 11px;
+		border-left: 4px solid var(--leaf);
 		background: var(--green-soft);
-		border: 1px solid rgba(53, 115, 80, 0.18);
-		color: #2d5d40;
+		color: #2d5a41;
 		font-size: 13px;
-		line-height: 1.5;
 	}
 
-	.worker-hint {
-		background: #f8edda;
-		border-color: rgba(152, 99, 58, 0.2);
-		color: #77502e;
-	}
-
-	.worker-hint code {
-		font-size: 12px;
-		background: rgba(255, 255, 255, 0.55);
-		padding: 2px 5px;
-		border-radius: 4px;
-	}
-
-	.stat-grid {
+	.ledger-strip {
 		display: grid;
 		grid-template-columns: repeat(4, minmax(0, 1fr));
-		gap: 12px;
+		background: var(--card);
+		border: 1px solid var(--line-strong);
+		border-radius: 3px;
+		box-shadow: 5px 5px 0 var(--lilac);
 	}
 
-	.stat {
-		padding: 14px 16px;
+	.ledger-cell {
+		padding: 16px 18px;
+		border-right: 1px solid var(--line);
 		display: grid;
 		gap: 3px;
 	}
 
-	.stat-number {
-		font-family: 'Iowan Old Style', Georgia, serif;
-		font-size: 30px;
-		line-height: 1;
+	.ledger-cell:last-child {
+		border-right: 0;
 	}
 
-	.stat-label {
-		font-size: 11px;
-		text-transform: uppercase;
-		letter-spacing: 0.09em;
+	.ledger-label {
+		font-size: 12px;
 		color: var(--muted);
-		font-weight: 700;
 	}
 
-	.jobs {
+	.ledger-cell strong {
+		font-family: var(--display);
+		font-size: 32px;
+		line-height: 1;
+		font-weight: 500;
+	}
+
+	.worker-hint {
+		margin: 0;
+		font-size: 12px;
+		color: var(--muted);
+	}
+
+	.worker-hint code {
+		font-size: 11.5px;
+		background: var(--lilac-soft);
+		color: var(--plum);
+		padding: 2px 5px;
+		border-radius: 2px;
+	}
+
+	.jobs-ledger {
+		background: var(--card);
+		border: 1px solid var(--line-strong);
+		border-radius: 3px;
 		overflow: hidden;
 	}
 
 	.job-row {
 		display: grid;
-		grid-template-columns: minmax(0, 1.8fr) 130px 160px 70px;
+		grid-template-columns: minmax(0, 1.7fr) 130px 165px 90px;
 		align-items: center;
-		gap: 14px;
-		padding: 13px 16px;
-		border-bottom: 1px solid rgba(88, 66, 34, 0.1);
+		gap: 16px;
+		padding: 13px 17px;
+		border-bottom: 1px solid var(--line);
 		font-size: 13px;
 	}
 
@@ -204,35 +221,33 @@
 	}
 
 	.job-head {
-		background: #f8f3e9;
-		color: #8f8372;
-		font-size: 10px;
-		text-transform: uppercase;
-		letter-spacing: 0.09em;
+		background: #f8f2ff;
+		color: var(--muted);
+		font-size: 11px;
 		font-weight: 700;
-		padding-top: 10px;
-		padding-bottom: 10px;
+		padding-top: 9px;
+		padding-bottom: 9px;
 	}
 
 	.job-file {
 		display: flex;
 		align-items: center;
-		gap: 10px;
+		gap: 11px;
 		min-width: 0;
 	}
 
 	.file-badge {
-		width: 38px;
-		height: 44px;
-		border-radius: 5px;
+		width: 40px;
+		height: 46px;
+		border-radius: 2px;
 		display: grid;
 		place-items: center;
-		background: #f6f1e8;
-		border: 1px solid rgba(88, 66, 34, 0.16);
+		background: var(--lilac-soft);
+		border: 1px solid rgba(110, 72, 161, 0.22);
+		box-shadow: 2px 2px 0 rgba(110, 72, 161, 0.14);
 		font-size: 9px;
 		font-weight: 800;
-		letter-spacing: 0.03em;
-		color: #8d7e69;
+		color: var(--plum);
 		flex: 0 0 auto;
 	}
 
@@ -241,7 +256,7 @@
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
-		font-weight: 600;
+		font-weight: 700;
 	}
 
 	.job-meta,
@@ -259,7 +274,7 @@
 	}
 
 	.error-text {
-		color: #9a3b2f;
+		color: var(--red);
 	}
 
 	.when {
@@ -273,20 +288,34 @@
 	}
 
 	.open-link {
-		color: #996144;
-		font-weight: 650;
+		color: var(--violet);
+		font-weight: 700;
 		text-decoration: none;
 		white-space: nowrap;
+		border-bottom: 1px solid rgba(110, 72, 161, 0.35);
 	}
 
-	@media (max-width: 760px) {
-		.top {
+	.dash {
+		color: var(--muted);
+	}
+
+	@media (max-width: 820px) {
+		.activity-head {
 			align-items: start;
 			flex-direction: column;
+			gap: 16px;
 		}
 
-		.stat-grid {
-			grid-template-columns: repeat(2, 1fr);
+		.ledger-strip {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+		}
+
+		.ledger-cell:nth-child(2) {
+			border-right: 0;
+		}
+
+		.ledger-cell:nth-child(-n + 2) {
+			border-bottom: 1px solid var(--line);
 		}
 
 		.job-head {
@@ -295,7 +324,7 @@
 
 		.job-row {
 			grid-template-columns: minmax(0, 1fr) auto;
-			row-gap: 6px;
+			row-gap: 7px;
 		}
 
 		.job-row > :nth-child(3) {

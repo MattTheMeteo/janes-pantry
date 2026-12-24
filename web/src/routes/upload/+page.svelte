@@ -1,199 +1,236 @@
 <script lang="ts">
+	import FlowerMark from '#lib/components/FlowerMark.svelte';
 	import type { PageProps } from './$types';
 
 	let { form }: PageProps = $props();
-	let selected = $state<string[]>([]);
+	let selectedFile = $state('');
 
 	function onFilesChange(event: Event) {
 		const input = event.currentTarget as HTMLInputElement;
-		selected = Array.from(input.files ?? []).map((file) => file.name);
+		selectedFile = input.files?.[0]?.name ?? '';
 	}
 </script>
 
 <svelte:head>
-	<title>Upload recipes · Jane's Pantry</title>
+	<title>Upload a recipe · Jane's Pantry</title>
 </svelte:head>
 
-<div class="upload-shell">
-	<div class="heading">
-		<div class="eyebrow">Add to the recipe box</div>
-		<h1 class="serif">Upload a recipe card</h1>
+<div class="upload-layout">
+	<section class="upload-intro">
+		<FlowerMark size={42} />
+		<h1>Tuck a recipe<br />into the box.</h1>
 		<p>
-			Choose one photo or PDF. It’ll go into the activity queue and be read the next time the
-			home OCR worker is running.
+			Choose one recipe card, clipping, or PDF. It will wait in the activity queue and be
+			read the next time the home computer is running.
 		</p>
-	</div>
+		<p class="small-print">
+			Photos stay private. Reading happens on our home computer, not an outside service.
+		</p>
+	</section>
 
-	{#if form?.error}
-		<div class="notice" role="alert">{form.error}</div>
-	{/if}
-
-	<form class="card upload-form" method="POST" enctype="multipart/form-data">
-		<label class="dropzone">
-			<span class="drop-icon">↑</span>
-			<span class="drop-copy">
-				<strong>Drop or choose a recipe card</strong>
-				<span>JPG, PNG, HEIC, TIFF, WebP, BMP, or PDF · up to 50 MB</span>
-			</span>
-			<input
-				type="file"
-				name="files"
-				accept=".jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff,.heic,.heif,.pdf,image/*,application/pdf"
-				required
-				onchange={onFilesChange}
-			/>
-		</label>
-
-		{#if selected.length > 0}
-			<div class="selected">
-				<div class="selected-label">{selected.length} file{selected.length === 1 ? '' : 's'} ready</div>
-				<ul>
-					{#each selected as name}
-						<li>{name}</li>
-					{/each}
-				</ul>
-			</div>
+	<section class="upload-panel">
+		{#if form?.error}
+			<div class="notice" role="alert">{form.error}</div>
 		{/if}
 
-		<div class="form-foot">
-			<p class="muted">
-				Files stay private to this family site. Images are stored in Cloudflare R2; OCR runs on
-				our home GPU.
-			</p>
-			<button class="btn" type="submit">Upload to queue</button>
-		</div>
-	</form>
+		<form class="upload-form" method="POST" enctype="multipart/form-data">
+			<label class="dropzone">
+				<span class="drop-icon" aria-hidden="true">+</span>
+				<span class="drop-copy">
+					<strong>Choose a recipe photo or PDF</strong>
+					<span>JPG, PNG, HEIC, TIFF, WebP, BMP, or PDF, up to 50 MB</span>
+				</span>
+				<input
+					type="file"
+					name="files"
+					accept=".jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff,.heic,.heif,.pdf,image/*,application/pdf"
+					required
+					onchange={onFilesChange}
+				/>
+			</label>
+
+			{#if selectedFile}
+				<div class="selected-file">
+					<span>Selected file</span>
+					<strong>{selectedFile}</strong>
+				</div>
+			{/if}
+
+			<div class="form-foot">
+				<a class="btn secondary" href="/">Cancel</a>
+				<button class="btn" type="submit">Queue for reading</button>
+			</div>
+		</form>
+	</section>
 </div>
 
 <style>
-	.upload-shell {
-		max-width: 760px;
-		margin: 0 auto;
+	.upload-layout {
+		display: grid;
+		grid-template-columns: minmax(0, 0.86fr) minmax(0, 1.14fr);
+		gap: 58px;
+		align-items: center;
+		padding: 34px 0 44px;
 	}
 
-	.heading {
-		margin-bottom: 24px;
-	}
-
-	h1 {
-		font-size: clamp(38px, 5vw, 54px);
+	.upload-intro h1 {
+		font-family: var(--display);
+		font-size: clamp(42px, 5.5vw, 68px);
+		line-height: 0.98;
+		letter-spacing: -0.04em;
 		font-weight: 500;
-		letter-spacing: -0.03em;
-		margin: 14px 0 10px;
+		margin: 20px 0 20px;
 	}
 
-	.heading p:last-child {
-		margin: 0;
+	.upload-intro p {
+		font-size: 17px;
+		line-height: 1.65;
+		color: #4d3a61;
+		max-width: 39ch;
+		margin: 0 0 15px;
+	}
+
+	.upload-intro .small-print {
+		font-size: 13px;
 		color: var(--muted);
-		font-size: 16px;
-		line-height: 1.6;
-		max-width: 600px;
+		max-width: 42ch;
+		margin: 0;
+	}
+
+	.upload-panel {
+		position: relative;
+		padding: 20px;
+		background: var(--card);
+		border: 1px solid var(--line-strong);
+		border-radius: 4px;
+		box-shadow: 8px 8px 0 var(--lilac);
+	}
+
+	.upload-panel::before {
+		content: '';
+		position: absolute;
+		inset: 9px;
+		border: 1px solid rgba(110, 72, 161, 0.12);
+		pointer-events: none;
+	}
+
+	.upload-panel > :global(.notice) {
+		margin-bottom: 14px;
+		position: relative;
+		z-index: 1;
 	}
 
 	.upload-form {
-		padding: 22px;
 		display: grid;
 		gap: 18px;
+		position: relative;
+		z-index: 1;
 	}
 
 	.dropzone {
 		display: flex;
 		align-items: center;
-		gap: 16px;
-		padding: 24px;
-		border: 1.5px dashed rgba(111, 86, 49, 0.36);
-		border-radius: 14px;
-		background: rgba(245, 239, 226, 0.55);
+		gap: 15px;
+		padding: 24px 20px;
+		min-height: 190px;
+		border: 1.5px dashed rgba(110, 72, 161, 0.45);
+		background: #faf5ff;
 		cursor: pointer;
 		position: relative;
 	}
 
-	.dropzone:hover {
-		border-color: var(--accent);
-		background: rgba(255, 250, 240, 0.8);
+	.dropzone:hover,
+	.dropzone:focus-within {
+		border-color: var(--violet);
+		background: #f6ecff;
 	}
 
 	.dropzone input {
 		position: absolute;
 		inset: 0;
 		opacity: 0;
-		cursor: pointer;
 		width: 100%;
+		height: 100%;
+		cursor: pointer;
 	}
 
 	.drop-icon {
-		width: 46px;
-		height: 46px;
-		border-radius: 12px;
+		width: 44px;
+		height: 44px;
+		border-radius: 50%;
 		display: grid;
 		place-items: center;
-		background: #f0e3cf;
-		color: #815638;
-		font-size: 22px;
 		flex: 0 0 auto;
+		background: var(--lilac-soft);
+		color: var(--violet);
+		font-size: 27px;
+		font-weight: 400;
+		line-height: 1;
 	}
 
 	.drop-copy strong {
 		display: block;
-		font-size: 15px;
-		margin-bottom: 4px;
+		font-family: var(--display);
+		font-size: 20px;
+		font-weight: 500;
+		line-height: 1.2;
+		margin-bottom: 5px;
 	}
 
 	.drop-copy span {
 		display: block;
 		font-size: 12px;
 		color: var(--muted);
+		line-height: 1.5;
 	}
 
-	.selected {
-		padding: 14px 16px;
-		border-radius: 11px;
-		background: #f7f2e8;
-		border: 1px solid var(--line);
-	}
-
-	.selected-label {
+	.selected-file {
+		padding: 12px 14px;
+		background: var(--lilac-soft);
+		border-left: 3px solid var(--violet);
+		display: grid;
+		gap: 2px;
 		font-size: 12px;
-		font-weight: 700;
-		text-transform: uppercase;
-		letter-spacing: 0.08em;
-		color: var(--muted);
-		margin-bottom: 8px;
 	}
 
-	.selected ul {
-		margin: 0;
-		padding-left: 18px;
-		font-size: 13px;
-		line-height: 1.7;
-		color: #514a3f;
+	.selected-file span {
+		color: var(--muted);
+	}
+
+	.selected-file strong {
+		font-weight: 600;
+		word-break: break-word;
 	}
 
 	.form-foot {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		gap: 22px;
+		gap: 14px;
 	}
 
-	.form-foot p {
-		margin: 0;
-		font-size: 12px;
-		line-height: 1.5;
-	}
-
-	@media (max-width: 620px) {
-		.upload-form {
-			padding: 16px;
+	@media (max-width: 900px) {
+		.upload-layout {
+			grid-template-columns: 1fr;
+			gap: 26px;
+			padding-top: 14px;
 		}
 
+		.upload-intro p {
+			max-width: 48ch;
+		}
+	}
+
+	@media (max-width: 520px) {
 		.dropzone {
-			padding: 18px;
+			min-height: 160px;
+			padding: 18px 15px;
+			align-items: flex-start;
 		}
 
 		.form-foot {
+			flex-direction: column-reverse;
 			align-items: stretch;
-			flex-direction: column;
 		}
 
 		.form-foot .btn {

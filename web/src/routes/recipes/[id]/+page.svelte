@@ -11,7 +11,8 @@
 		);
 		return blocks.filter(
 			(block, index) =>
-				index !== titleIndex && !['header', 'footer', 'number', 'header_image', 'footer_image'].includes(block.label)
+				index !== titleIndex &&
+				!['header', 'footer', 'number', 'header_image', 'footer_image'].includes(block.label)
 		);
 	});
 
@@ -26,9 +27,9 @@
 
 <div class="recipe-page">
 	<div class="back-row">
-		<a class="back-link" href="/">← Back to recipe box</a>
+		<a class="back-link" href="/">Back to the recipe box</a>
 		<div class="actions">
-			<a class="btn small" href={`/recipes/${recipe.id}/edit`}>Edit / proofread</a>
+			<a class="btn small" href={`/recipes/${recipe.id}/edit`}>Edit recipe</a>
 			{#if recipe.markdown}
 				<a class="btn secondary small" href={`/api/recipes/${recipe.id}/markdown`}>Download Markdown</a>
 			{/if}
@@ -40,7 +41,7 @@
 	{/if}
 
 	<div class="recipe-layout">
-		<figure class="image-panel card">
+		<figure class="image-panel">
 			<img
 				src={recipe.has_original ? `/api/recipes/${recipe.id}/image` : '/sample-card.jpg'}
 				alt={`Original recipe card for ${recipe.title}`}
@@ -55,17 +56,16 @@
 			</figcaption>
 		</figure>
 
-		<article class="paper-panel card">
-			<div class="eyebrow">From the recipe box</div>
-			<h1 class="serif">{recipe.title}</h1>
+		<article class="paper-panel">
+			<h1>{recipe.title}</h1>
 
 			{#if visibleBlocks.length === 0}
-				<p class="muted">No OCR text blocks were saved for this recipe.</p>
+				<p class="muted">No recipe text was saved for this card yet.</p>
 			{:else}
 				<div class="blocks">
 					{#each visibleBlocks as block (block.block_index)}
 						{#if ['paragraph_title', 'doc_title'].includes(block.label)}
-							<h2 class="serif block-title">{block.text}</h2>
+							<h2 class="block-title">{block.text}</h2>
 						{:else if block.label === 'abstract'}
 							<p class="block-text note">{block.text}</p>
 						{:else}
@@ -81,52 +81,57 @@
 <style>
 	.recipe-page {
 		display: grid;
-		gap: 20px;
+		gap: 18px;
 	}
 
 	.back-row {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		gap: 12px;
-	}
-
-	.back-row .actions {
-		display: flex;
-		gap: 8px;
+		gap: 14px;
 		flex-wrap: wrap;
-		justify-content: flex-end;
-	}
-
-	.saved-notice {
-		padding: 12px 15px;
-		border-radius: 11px;
-		background: var(--green-soft);
-		border: 1px solid rgba(53, 115, 80, 0.18);
-		color: #2d5d40;
-		font-size: 13px;
 	}
 
 	.back-link {
 		color: var(--muted);
 		font-size: 13px;
 		text-decoration: none;
+		border-bottom: 1px solid transparent;
 	}
 
 	.back-link:hover {
-		color: var(--ink);
+		color: var(--violet);
+		border-bottom-color: var(--violet);
+	}
+
+	.actions {
+		display: flex;
+		gap: 8px;
+		flex-wrap: wrap;
+	}
+
+	.saved-notice {
+		padding: 12px 15px;
+		border-left: 4px solid var(--leaf);
+		background: var(--green-soft);
+		color: #2d5a41;
+		font-size: 13px;
 	}
 
 	.recipe-layout {
 		display: grid;
 		grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr);
-		gap: 28px;
+		gap: 30px;
 		align-items: start;
 	}
 
 	.image-panel {
 		margin: 0;
-		padding: 14px;
+		padding: 13px;
+		background: var(--card);
+		border: 1px solid var(--line-strong);
+		border-radius: 3px;
+		box-shadow: 7px 7px 0 var(--lilac);
 		position: sticky;
 		top: 98px;
 	}
@@ -134,17 +139,17 @@
 	.image-panel img {
 		display: block;
 		width: 100%;
-		max-height: 70vh;
+		max-height: 68vh;
 		object-fit: contain;
-		border-radius: 7px;
-		background: #e9e3d8;
+		border: 1px solid rgba(68, 42, 98, 0.12);
+		background: var(--lilac-soft);
 	}
 
 	.image-panel figcaption {
 		display: flex;
 		justify-content: space-between;
 		gap: 12px;
-		padding: 11px 4px 2px;
+		padding: 11px 3px 2px;
 		color: var(--muted);
 		font-size: 11px;
 	}
@@ -156,46 +161,61 @@
 	}
 
 	.paper-panel {
-		padding: 34px 36px 38px;
-		background:
-			linear-gradient(90deg, rgba(200, 90, 53, 0.16) 0 2px, transparent 2px) 34px 0 / 1px 100% no-repeat,
-			rgba(255, 253, 248, 0.92);
+		position: relative;
+		padding: 34px 34px 38px 46px;
+		background: var(--card);
+		border: 1px solid var(--line-strong);
+		border-top: 4px solid var(--violet);
+		border-radius: 3px;
+		box-shadow: 7px 7px 0 var(--lilac);
 	}
 
-	h1 {
-		font-size: clamp(36px, 4.5vw, 52px);
+	.paper-panel::before {
+		content: '';
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		left: 25px;
+		width: 1px;
+		background: rgba(214, 169, 207, 0.7);
+	}
+
+	.paper-panel h1 {
+		font-family: var(--display);
+		font-size: clamp(36px, 4.4vw, 52px);
 		font-weight: 500;
 		letter-spacing: -0.03em;
 		line-height: 1.02;
-		margin: 14px 0 24px;
+		margin: 0 0 24px;
 	}
 
 	.blocks {
 		display: grid;
-		gap: 16px;
+		gap: 17px;
 	}
 
 	.block-title {
+		font-family: var(--display);
 		font-size: 25px;
-		font-weight: 600;
+		font-weight: 500;
 		letter-spacing: -0.015em;
-		margin: 12px 0 0;
+		margin: 10px 0 0;
 	}
 
 	.block-text {
 		margin: 0;
-		font-family: 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, serif;
 		font-size: 18px;
-		line-height: 1.62;
+		line-height: 1.72;
 		white-space: pre-line;
-		color: #3e382e;
+		color: #3a2a4a;
+		max-width: 62ch;
 	}
 
 	.block-text.note {
-		padding: 14px 16px;
-		border-left: 3px solid rgba(200, 90, 53, 0.45);
-		background: rgba(245, 239, 226, 0.7);
-		border-radius: 0 9px 9px 0;
+		padding: 12px 15px;
+		border-left: 3px solid var(--petal);
+		background: #fbf4fc;
+		font-size: 16px;
 	}
 
 	@media (max-width: 900px) {
@@ -208,7 +228,11 @@
 		}
 
 		.paper-panel {
-			padding: 26px 22px 30px;
+			padding: 26px 20px 30px 36px;
+		}
+
+		.paper-panel::before {
+			left: 18px;
 		}
 	}
 </style>
