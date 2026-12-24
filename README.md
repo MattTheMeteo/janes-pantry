@@ -8,7 +8,8 @@ Local OCR for handwritten recipe cards and recipe clippings using
 The `web/` folder contains the SvelteKit + Cloudflare family recipe site (D1 + R2).
 OCR still runs on the local GPU via the `janes-pantry-worker` poller.
 
-See [`web/README.md`](web/README.md) for local setup and deployment notes.
+See [`web/README.md`](web/README.md) for local setup and deployment notes, and
+[`infra/README.md`](infra/README.md) for the OpenTofu-managed Cloudflare resources.
 
 ## Features
 
