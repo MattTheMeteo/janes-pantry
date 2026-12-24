@@ -5,6 +5,8 @@
 *.tfplan
 *.tfvars
 *.tfvars.json
+backend-local.hcl
+backend-r2.hcl
 crash.log
 crash.*.log
 .terraform.tfstate.lock.info
