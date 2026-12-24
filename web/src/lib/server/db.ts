@@ -1,0 +1,387 @@
+import { env as cloudflareEnv } from 'cloudflare:workers';
+
+const ALLOWED_UPLOAD_SUFFIXES = new Set([
+	'.bmp',
+	'.heic',
+	'.heif',
+	'.jpeg',
+	'.jpg',
+	'.pdf',
+	'.png',
+	'.tif',
+	'.tiff',
+	'.webp'
+]);
+
+export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+
+export interface RecipeSummary {
+	id: string;
+	title: string;
+	source_filename: string;
+	preview: string;
+	created_at: string;
+	has_original: boolean;
+}
+
+export interface RecipeBlock {
+	block_index: number;
+	label: string;
+	block_order: number | null;
+	bbox_json: string;
+	text: string;
+}
+
+export interface RecipeDetail extends RecipeSummary {
+	original_key: string;
+	markdown: string;
+	source_page_number: number;
+	source_page_count: number;
+	blocks: RecipeBlock[];
+}
+
+export interface UploadJobRecord {
+	id: string;
+	filename: string;
+	content_type: string;
+	object_key: string;
+	status: 'queued' | 'processing' | 'done' | 'failed';
+	error: string | null;
+	recipe_id: string | null;
+	created_at: string;
+	updated_at: string;
+	claimed_at: string | null;
+	completed_at: string | null;
+}
+
+export interface WorkerPagePayload {
+	page_number?: number;
+	page_count?: number;
+	title?: string;
+	preview?: string;
+	markdown?: string;
+	blocks: Array<{
+		text?: string;
+		label?: string;
+		order?: number | null;
+		box?: number[];
+	}>;
+}
+
+export interface JobCounts {
+	total: number;
+	queued: number;
+	processing: number;
+	done: number;
+	failed: number;
+}
+
+export function getEnv(): Env {
+	return cloudflareEnv;
+}
+
+export function hasAllowedUploadSuffix(filename: string): boolean {
+	const match = filename.toLowerCase().match(/\.[^.]+$/);
+	return Boolean(match && ALLOWED_UPLOAD_SUFFIXES.has(match[0]));
+}
+
+export function sanitizeFilename(filename: string): string {
+	const base = filename.replace(/^.*[\\/]/, '').trim();
+	const cleaned = base.replace(/[^a-zA-Z0-9._ -]+/g, '_');
+	return cleaned || 'upload';
+}
+
+function normalizeBoolean(value: unknown): boolean {
+	return value === true || value === 1 || value === '1';
+}
+
+export async function listRecipes(
+	env: Env
+): Promise<RecipeSummary[]> {
+	const { results } = await env.DB.prepare(
+		`SELECT id, title, source_filename, preview, created_at,
+			CASE WHEN original_key != '' THEN 1 ELSE 0 END AS has_original
+		 FROM recipes
+		 ORDER BY created_at DESC`
+	).all<Omit<RecipeSummary, 'has_original'> & { has_original: unknown }>();
+
+	return (results ?? []).map((row) => ({
+		...row,
+		has_original: normalizeBoolean(row.has_original)
+	}));
+}
+
+export async function getRecipe(
+	env: Env,
+	id: string
+): Promise<RecipeDetail | null> {
+	const recipe = await env.DB.prepare(
+		`SELECT id, title, source_filename, preview, created_at, original_key,
+			markdown, source_page_number, source_page_count,
+			CASE WHEN original_key != '' THEN 1 ELSE 0 END AS has_original
+		 FROM recipes
+		 WHERE id = ?`
+	).bind(id).first<
+		Omit<RecipeDetail, 'has_original' | 'blocks'> & { has_original: unknown }
+	>();
+
+	if (!recipe) return null;
+
+	const { results } = await env.DB.prepare(
+		`SELECT block_index, label, block_order, bbox_json, text
+		 FROM recipe_blocks
+		 WHERE recipe_id = ?
+		 ORDER BY block_index ASC`
+	).bind(id).all<RecipeBlock>();
+
+	return {
+		...recipe,
+		has_original: normalizeBoolean(recipe.has_original),
+		blocks: results ?? []
+	};
+}
+
+export async function getRecipeOriginalKey(
+	env: Env,
+	id: string
+): Promise<string | null> {
+	const row = await env.DB.prepare(
+		'SELECT original_key FROM recipes WHERE id = ?'
+	).bind(id).first<{ original_key: string }>();
+	return row?.original_key || null;
+}
+
+export async function listJobs(
+	env: Env
+): Promise<UploadJobRecord[]> {
+	const { results } = await env.DB.prepare(
+		`SELECT id, filename, content_type, object_key, status, error, recipe_id,
+			created_at, updated_at, claimed_at, completed_at
+		 FROM upload_jobs
+		 ORDER BY created_at DESC
+		 LIMIT 200`
+	).all<UploadJobRecord>();
+	return results ?? [];
+}
+
+export async function getJobCounts(env: Env): Promise<JobCounts> {
+	const { results } = await env.DB.prepare(
+		'SELECT status, COUNT(*) AS count FROM upload_jobs GROUP BY status'
+	).all<{ status: string; count: number }>();
+
+	const counts: JobCounts = {
+		total: 0,
+		queued: 0,
+		processing: 0,
+		done: 0,
+		failed: 0
+	};
+	for (const row of results ?? []) {
+		const count = Number(row.count);
+		counts.total += count;
+		if (row.status in counts) {
+			counts[row.status as keyof Omit<JobCounts, 'total'>] = count;
+		}
+	}
+	return counts;
+}
+
+export async function createUploadJob(
+	env: Env,
+	file: File
+): Promise<string> {
+	const filename = sanitizeFilename(file.name || 'upload');
+	const suffixMatch = filename.toLowerCase().match(/\.[^.]+$/);
+	if (!suffixMatch || !ALLOWED_UPLOAD_SUFFIXES.has(suffixMatch[0])) {
+		throw new Error(`Unsupported file type: ${filename}`);
+	}
+	if (file.size === 0) {
+		throw new Error(`File is empty: ${filename}`);
+	}
+	if (file.size > MAX_UPLOAD_BYTES) {
+		throw new Error(`File is too large: ${filename} (max 50 MB)`);
+	}
+
+	const id = crypto.randomUUID();
+	const objectKey = `originals/${id}/${filename}`;
+	const contentType = file.type || 'application/octet-stream';
+	const now = new Date().toISOString();
+
+	await env.BUCKET.put(objectKey, await file.arrayBuffer(), {
+		httpMetadata: { contentType }
+	});
+
+	try {
+		await env.DB.prepare(
+			`INSERT INTO upload_jobs (
+				id, filename, content_type, object_key, status, created_at, updated_at
+			) VALUES (?, ?, ?, ?, 'queued', ?, ?)`
+		).bind(id, filename, contentType, objectKey, now, now).run();
+	} catch (error) {
+		await env.BUCKET.delete(objectKey);
+		throw error;
+	}
+
+	return id;
+}
+
+export async function claimNextJob(
+	env: Env
+): Promise<Pick<UploadJobRecord, 'id' | 'filename' | 'content_type' | 'object_key'> | null> {
+	for (let attempt = 0; attempt < 5; attempt += 1) {
+		const candidate = await env.DB.prepare(
+			`SELECT id, filename, content_type, object_key
+			 FROM upload_jobs
+			 WHERE status = 'queued'
+			 ORDER BY created_at ASC, id ASC
+			 LIMIT 1`
+		).first<Pick<UploadJobRecord, 'id' | 'filename' | 'content_type' | 'object_key'>>();
+
+		if (!candidate) return null;
+
+		const now = new Date().toISOString();
+		const result = await env.DB.prepare(
+			`UPDATE upload_jobs
+			 SET status = 'processing', claimed_at = ?, updated_at = ?
+			 WHERE id = ? AND status = 'queued'`
+		).bind(now, now, candidate.id).run();
+
+		if ((result.meta.changes ?? 0) > 0) {
+			return candidate;
+		}
+	}
+	return null;
+}
+
+export async function getJobObject(
+	env: Env,
+	jobId: string
+): Promise<{ filename: string; contentType: string; body: R2ObjectBody | null } | null> {
+	const job = await env.DB.prepare(
+		`SELECT filename, content_type, object_key
+		 FROM upload_jobs
+		 WHERE id = ?`
+	).bind(jobId).first<{ filename: string; content_type: string; object_key: string }>();
+
+	if (!job) return null;
+	const object = await env.BUCKET.get(job.object_key);
+	return {
+		filename: job.filename,
+		contentType: job.content_type,
+		body: object
+	};
+}
+
+function truncate(value: string, maxLength: number): string {
+	const normalized = value.replace(/\s+/g, ' ').trim();
+	return normalized.length > maxLength
+		? `${normalized.slice(0, maxLength - 1)}…`
+		: normalized;
+}
+
+function deriveTitle(
+	page: WorkerPagePayload,
+	filename: string
+): string {
+	const explicit = page.title?.trim();
+	if (explicit) return truncate(explicit, 160);
+	const titleBlock = page.blocks.find((block) =>
+		['paragraph_title', 'doc_title'].includes(block.label ?? '')
+	);
+	if (titleBlock?.text?.trim()) return truncate(titleBlock.text, 160);
+	const firstText = page.blocks.find((block) => block.text?.trim());
+	if (firstText?.text) return truncate(firstText.text.split('\n')[0], 160);
+	return filename.replace(/\.[^.]+$/, '') || 'Untitled recipe';
+}
+
+function derivePreview(page: WorkerPagePayload, title: string): string {
+	const explicit = page.preview?.trim();
+	if (explicit) return truncate(explicit, 240);
+	const texts = page.blocks
+		.map((block) => block.text?.trim() ?? '')
+		.filter((text) => text && text !== title);
+	return truncate(texts.join(' · '), 240);
+}
+
+export async function completeJob(
+	env: Env,
+	jobId: string,
+	pages: WorkerPagePayload[]
+): Promise<string[]> {
+	const job = await env.DB.prepare(
+		`SELECT id, filename, object_key
+		 FROM upload_jobs
+		 WHERE id = ?`
+	).bind(jobId).first<{ id: string; filename: string; object_key: string }>();
+
+	if (!job) throw new Error(`Unknown upload job: ${jobId}`);
+	if (!Array.isArray(pages) || pages.length === 0) {
+		throw new Error('OCR worker returned no pages.');
+	}
+
+	const recipeIds: string[] = [];
+	const now = new Date().toISOString();
+
+	for (const [index, page] of pages.entries()) {
+		const blocks = Array.isArray(page.blocks) ? page.blocks : [];
+		const title = deriveTitle(page, job.filename);
+		const preview = derivePreview(page, title);
+		const recipeId = crypto.randomUUID();
+		recipeIds.push(recipeId);
+
+		await env.DB.prepare(
+			`INSERT INTO recipes (
+				id, title, source_filename, original_key, markdown, preview,
+				source_page_number, source_page_count, created_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		).bind(
+			recipeId,
+			title,
+			job.filename,
+			job.object_key,
+			page.markdown ?? '',
+			preview,
+			page.page_number ?? index + 1,
+			page.page_count ?? pages.length,
+			now,
+			now
+		).run();
+
+		for (const [blockIndex, block] of blocks.entries()) {
+			await env.DB.prepare(
+				`INSERT INTO recipe_blocks (
+					recipe_id, block_index, label, block_order, bbox_json, text
+				) VALUES (?, ?, ?, ?, ?, ?)`
+			).bind(
+				recipeId,
+				blockIndex,
+				block.label ?? '',
+				block.order ?? null,
+				JSON.stringify(block.box ?? []),
+				block.text ?? ''
+			).run();
+		}
+	}
+
+	await env.DB.prepare(
+		`UPDATE upload_jobs
+		 SET status = 'done', error = NULL, recipe_id = ?,
+			updated_at = ?, completed_at = ?
+		 WHERE id = ?`
+	).bind(recipeIds[0], now, now, jobId).run();
+
+	return recipeIds;
+}
+
+export async function failJob(
+	env: Env,
+	jobId: string,
+	errorMessage: string
+): Promise<void> {
+	const now = new Date().toISOString();
+	await env.DB.prepare(
+		`UPDATE upload_jobs
+		 SET status = 'failed', error = ?, updated_at = ?, completed_at = ?
+		 WHERE id = ? AND status != 'done'`
+	).bind(truncate(errorMessage || 'Unknown error', 4000), now, now, jobId).run();
+}

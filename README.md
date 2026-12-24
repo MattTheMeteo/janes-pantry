@@ -3,6 +3,13 @@
 Local OCR for handwritten recipe cards and recipe clippings using
 [PaddleOCR-VL](https://github.com/PaddlePaddle/PaddleOCR).
 
+## Family web app
+
+The `web/` folder contains the SvelteKit + Cloudflare family recipe site (D1 + R2).
+OCR still runs on the local GPU via the `janes-pantry-worker` poller.
+
+See [`web/README.md`](web/README.md) for local setup and deployment notes.
+
 ## Features
 
 - Runs locally on a CUDA GPU; no hosted OCR API calls.

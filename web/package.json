@@ -1,0 +1,35 @@
+{
+	"name": "web",
+	"version": "0.0.1",
+	"private": true,
+	"type": "module",
+	"imports": {
+		"#lib": "./src/lib/index.ts",
+		"#lib/assets/*": "./src/lib/assets/*",
+		"#lib/*": "./src/lib/*.ts"
+	},
+	"scripts": {
+		"dev": "vite dev",
+		"build": "vite build",
+		"preview": "vite preview",
+		"deploy": "npm run build && cf deploy",
+		"db:migrate:local": "node scripts/apply-local-sql.mjs migrations/0001_init.sql",
+		"db:seed:local": "node scripts/apply-local-sql.mjs seed/sample.sql",
+		"prepare": "svelte-kit sync || echo ''",
+		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch"
+	},
+	"devDependencies": {
+		"@cloudflare/config": "^1.3.1",
+		"@cloudflare/workers-types": "^5.20261223.1",
+		"@sveltejs/adapter-cloudflare": "^10.0.0",
+		"@sveltejs/kit": "^3.2.0",
+		"@sveltejs/vite-plugin-svelte": "^7.3.1",
+		"@types/node": "^26.6.12",
+		"cf": "^1.4.0",
+		"svelte": "^5.57.3",
+		"svelte-check": "^4.7.8",
+		"typescript": "^6.0.3",
+		"vite": "^8.3.8"
+	}
+}
