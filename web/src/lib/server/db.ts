@@ -40,6 +40,18 @@ export interface RecipeDetail extends RecipeSummary {
 	blocks: RecipeBlock[];
 }
 
+export interface RecipeEditBlock {
+	label: string;
+	order: number | null;
+	box: number[];
+	text: string;
+}
+
+export interface RecipeEditInput {
+	title: string;
+	blocks: RecipeEditBlock[];
+}
+
 export interface UploadJobRecord {
 	id: string;
 	filename: string;
@@ -149,6 +161,78 @@ export async function getRecipeOriginalKey(
 		'SELECT original_key FROM recipes WHERE id = ?'
 	).bind(id).first<{ original_key: string }>();
 	return row?.original_key || null;
+}
+
+function buildEditedMarkdown(title: string, blocks: RecipeEditBlock[]): string {
+	const parts = [`# ${title}`];
+	for (const block of blocks) {
+		if (
+			['paragraph_title', 'doc_title'].includes(block.label) &&
+			block.text.toLowerCase() !== title.toLowerCase()
+		) {
+			parts.push(`## ${block.text}`);
+		} else if (block.label === 'abstract') {
+			parts.push(`> ${block.text.replace(/\n/g, '\n> ')}`);
+		} else {
+			parts.push(block.text);
+		}
+	}
+	return `${parts.join('\n\n')}\n`;
+}
+
+function buildEditedPreview(title: string, blocks: RecipeEditBlock[]): string {
+	const texts = blocks
+		.map((block) => block.text.trim())
+		.filter((text) => text && text.toLowerCase() !== title.toLowerCase());
+	return truncate(texts.join(' · '), 240);
+}
+
+export async function updateRecipe(
+	env: Env,
+	id: string,
+	input: RecipeEditInput
+): Promise<void> {
+	const title = input.title.trim();
+	if (!title) {
+		throw new Error('Recipe title cannot be empty.');
+	}
+	const blocks = input.blocks
+		.map((block) => ({
+			...block,
+			text: block.text.trim(),
+			label: block.label.trim()
+		}))
+		.filter((block) => block.text.length > 0);
+	if (blocks.length === 0) {
+		throw new Error('A recipe needs at least one non-empty text block.');
+	}
+
+	const existing = await env.DB.prepare('SELECT id FROM recipes WHERE id = ?')
+		.bind(id)
+		.first<{ id: string }>();
+	if (!existing) {
+		throw new Error('Recipe not found.');
+	}
+
+	const now = new Date().toISOString();
+	const markdown = buildEditedMarkdown(title, blocks);
+	const preview = buildEditedPreview(title, blocks);
+	const statements = [
+		env.DB.prepare(
+			`UPDATE recipes
+			 SET title = ?, markdown = ?, preview = ?, updated_at = ?
+			 WHERE id = ?`
+		).bind(title, markdown, preview, now, id),
+		env.DB.prepare('DELETE FROM recipe_blocks WHERE recipe_id = ?').bind(id),
+		...blocks.map((block, index) =>
+			env.DB.prepare(
+				`INSERT INTO recipe_blocks (
+					recipe_id, block_index, label, block_order, bbox_json, text
+				) VALUES (?, ?, ?, ?, ?, ?)`
+			).bind(id, index, block.label, block.order, JSON.stringify(block.box), block.text)
+		)
+	];
+	await env.DB.batch(statements);
 }
 
 export async function listJobs(

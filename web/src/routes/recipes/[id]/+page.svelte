@@ -28,11 +28,16 @@
 	<div class="back-row">
 		<a class="back-link" href="/">← Back to recipe box</a>
 		<div class="actions">
+			<a class="btn small" href={`/recipes/${recipe.id}/edit`}>Edit / proofread</a>
 			{#if recipe.markdown}
 				<a class="btn secondary small" href={`/api/recipes/${recipe.id}/markdown`}>Download Markdown</a>
 			{/if}
 		</div>
 	</div>
+
+	{#if data.saved}
+		<div class="saved-notice" role="status">Changes saved to the recipe box.</div>
+	{/if}
 
 	<div class="recipe-layout">
 		<figure class="image-panel card">
@@ -84,6 +89,22 @@
 		align-items: center;
 		justify-content: space-between;
 		gap: 12px;
+	}
+
+	.back-row .actions {
+		display: flex;
+		gap: 8px;
+		flex-wrap: wrap;
+		justify-content: flex-end;
+	}
+
+	.saved-notice {
+		padding: 12px 15px;
+		border-radius: 11px;
+		background: var(--green-soft);
+		border: 1px solid rgba(53, 115, 80, 0.18);
+		color: #2d5d40;
+		font-size: 13px;
 	}
 
 	.back-link {

@@ -49,6 +49,7 @@ Git.
 
 - `/` — recipe box, search, recently uploaded recipes
 - `/recipes/[id]` — recipe detail with original card image and OCR blocks
+- `/recipes/[id]/edit` — proofreading editor for title and text blocks
 - `/upload` — single-file recipe upload for family use (one file per submission)
 - `/activity` — upload queue and job status
 - `/api/recipes/[id]/image` — original image from R2
