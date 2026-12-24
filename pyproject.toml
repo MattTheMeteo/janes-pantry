@@ -1,0 +1,42 @@
+[project]
+name = "janes-pantry"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Matt Livingston", email = "mwl5399@gmail.com" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "numpy>=2.3.5",
+    "paddleocr[all]>=3.8.0",
+    "paddlepaddle-gpu==3.4.0",
+    "pillow>=13.0.0",
+    "pillow-heif>=1.9.0",
+    "pypdfium2>=5.16.0",
+]
+
+[project.scripts]
+janes-pantry = "janes_pantry.run_ocr:main"
+
+[build-system]
+requires = ["uv_build>=0.13.14,<0.14.0"]
+build-backend = "uv_build"
+
+[[tool.uv.index]]
+name = "paddle"
+url = "https://www.paddlepaddle.org.cn/packages/stable/cu130/"
+explicit = true
+
+[tool.uv.sources]
+paddlepaddle-gpu = { index = "paddle" }
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.8",
+    "ty>=1.5.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
