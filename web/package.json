@@ -14,7 +14,7 @@
 		"build": "vite build",
 		"preview": "vite preview",
 		"deploy": "npm run build && cf deploy",
-		"db:migrate:local": "node scripts/apply-local-sql.mjs migrations/0001_init.sql",
+		"db:migrate:local": "node scripts/apply-local-sql.mjs migrations/*.sql",
 		"db:seed:local": "node scripts/apply-local-sql.mjs seed/sample.sql",
 		"prepare": "svelte-kit sync || echo ''",
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",

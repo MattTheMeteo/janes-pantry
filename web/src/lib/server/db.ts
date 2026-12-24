@@ -22,6 +22,7 @@ export interface RecipeSummary {
 	preview: string;
 	created_at: string;
 	has_original: boolean;
+	match_snippet?: string;
 }
 
 export interface RecipeBlock {
@@ -123,6 +124,48 @@ export async function listRecipes(
 	}));
 }
 
+function buildFtsQuery(query: string): string | null {
+	const tokens = (query.match(/[\p{L}\p{N}]+/gu) ?? []).slice(0, 10);
+	if (tokens.length === 0) return null;
+	return tokens.map((token) => `${token}*`).join(' ');
+}
+
+export async function searchRecipes(
+	env: Env,
+	query: string
+): Promise<RecipeSummary[]> {
+	const ftsQuery = buildFtsQuery(query);
+	if (!ftsQuery) return [];
+
+	const { results } = await env.DB.prepare(
+		`SELECT r.id, r.title, r.source_filename, r.preview, r.created_at,
+			CASE WHEN r.original_key != '' THEN 1 ELSE 0 END AS has_original,
+			snippet(recipes_fts, 2, '«', '»', '…', 16) AS match_snippet,
+			bm25(recipes_fts, 8.0, 1.0) AS rank
+		 FROM recipes_fts
+		 JOIN recipes r ON r.id = recipes_fts.recipe_id
+		 WHERE recipes_fts MATCH ?
+		 ORDER BY rank
+		 LIMIT 100`
+	).bind(ftsQuery).all<
+		Omit<RecipeSummary, 'has_original'> & {
+			has_original: unknown;
+			match_snippet: string | null;
+			rank: number;
+		}
+	>();
+
+	return (results ?? []).map((row) => ({
+		id: row.id,
+		title: row.title,
+		source_filename: row.source_filename,
+		preview: row.preview,
+		created_at: row.created_at,
+		has_original: normalizeBoolean(row.has_original),
+		match_snippet: row.match_snippet ?? undefined
+	}));
+}
+
 export async function getRecipe(
 	env: Env,
 	id: string
@@ -187,6 +230,20 @@ function buildEditedPreview(title: string, blocks: RecipeEditBlock[]): string {
 	return truncate(texts.join(' · '), 240);
 }
 
+function searchIndexStatements(
+	env: Env,
+	recipeId: string,
+	title: string,
+	body: string
+) {
+	return [
+		env.DB.prepare('DELETE FROM recipes_fts WHERE recipe_id = ?').bind(recipeId),
+		env.DB.prepare(
+			'INSERT INTO recipes_fts (recipe_id, title, body) VALUES (?, ?, ?)'
+		).bind(recipeId, title, body)
+	];
+}
+
 export async function updateRecipe(
 	env: Env,
 	id: string,
@@ -230,6 +287,12 @@ export async function updateRecipe(
 					recipe_id, block_index, label, block_order, bbox_json, text
 				) VALUES (?, ?, ?, ?, ?, ?)`
 			).bind(id, index, block.label, block.order, JSON.stringify(block.box), block.text)
+		),
+		...searchIndexStatements(
+			env,
+			id,
+			title,
+			blocks.map((block) => block.text).join('\n')
 		)
 	];
 	await env.DB.batch(statements);
@@ -445,6 +508,15 @@ export async function completeJob(
 				block.text ?? ''
 			).run();
 		}
+
+		await env.DB.batch(
+			searchIndexStatements(
+				env,
+				recipeId,
+				title,
+				blocks.map((block) => block.text ?? '').join('\n')
+			)
+		);
 	}
 
 	await env.DB.prepare(

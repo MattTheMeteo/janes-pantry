@@ -3,25 +3,29 @@
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
-	let query = $state('');
-
-	let featured = $derived(data.recipes[0]);
-
-	let filteredRecipes = $derived.by(() => {
-		const q = query.trim().toLowerCase();
-		if (!q) return data.recipes;
-		return data.recipes.filter((recipe) =>
-			[recipe.title, recipe.preview, recipe.source_filename]
-				.join(' ')
-				.toLowerCase()
-				.includes(q)
-		);
-	});
-
+	let featured = $derived(data.featured);
 	let pendingJobs = $derived(data.jobCounts.queued + data.jobCounts.processing);
 
 	function previewText(text: string): string {
 		return text.replace(/\s*·\s*/g, ' / ');
+	}
+
+	function snippetParts(snippet: string): Array<{ text: string; mark: boolean }> {
+		const parts: Array<{ text: string; mark: boolean }> = [];
+		const marker = /«([^»]*)»/g;
+		let lastIndex = 0;
+		let match: RegExpExecArray | null;
+		while ((match = marker.exec(snippet)) !== null) {
+			if (match.index > lastIndex) {
+				parts.push({ text: snippet.slice(lastIndex, match.index), mark: false });
+			}
+			parts.push({ text: match[1], mark: true });
+			lastIndex = match.index + match[0].length;
+		}
+		if (lastIndex < snippet.length) {
+			parts.push({ text: snippet.slice(lastIndex), mark: false });
+		}
+		return parts;
 	}
 </script>
 
@@ -66,20 +70,32 @@
 <section class="recipe-section" aria-label="Recipes">
 	<div class="section-head">
 		<div>
-			<h2>The recipe box</h2>
+			<h2>{data.query ? 'Search results' : 'The recipe box'}</h2>
 			<p>
-				{data.recipes.length
-					? `${data.recipes.length} saved recipe${data.recipes.length === 1 ? '' : 's'}`
-					: 'Nothing tucked away yet.'}
+				{#if data.query}
+					{data.recipes.length}
+					{data.recipes.length === 1 ? 'recipe matches' : 'recipes match'} “{data.query}”
+				{:else if data.recipes.length}
+					{data.recipes.length} saved recipe{data.recipes.length === 1 ? '' : 's'}
+				{:else}
+					Nothing tucked away yet.
+				{/if}
 			</p>
 		</div>
-		<label class="search">
+		<form class="search" method="GET" action="/">
 			<span class="search-icon" aria-hidden="true">⌕</span>
-			<input bind:value={query} type="search" placeholder="Search recipes" aria-label="Search recipes" />
-		</label>
+			<input
+				name="q"
+				type="search"
+				value={data.query}
+				placeholder="Search recipes and ingredients"
+				aria-label="Search recipes and ingredients"
+			/>
+			<button class="search-submit" type="submit">Search</button>
+		</form>
 	</div>
 
-	{#if data.recipes.length === 0}
+	{#if !data.query && data.recipes.length === 0}
 		<div class="empty-state">
 			<h2>The recipe box is empty</h2>
 			<p>
@@ -88,15 +104,15 @@
 			</p>
 			<a class="btn" href="/upload">Add the first recipe</a>
 		</div>
-	{:else if filteredRecipes.length === 0}
+	{:else if data.query && data.recipes.length === 0}
 		<div class="empty-state">
-			<h2>No recipes match “{query}”</h2>
-			<p>Try a shorter search or clear the search box.</p>
-			<button class="btn secondary" type="button" onclick={() => (query = '')}>Clear search</button>
+			<h2>No recipes found for “{data.query}”</h2>
+			<p>Try an ingredient or a shorter recipe name.</p>
+			<a class="btn secondary" href="/">Clear search</a>
 		</div>
 	{:else}
 		<div class="recipe-grid">
-			{#each filteredRecipes as recipe (recipe.id)}
+			{#each data.recipes as recipe (recipe.id)}
 				<a class="recipe-card" href={`/recipes/${recipe.id}`}>
 					<div class="recipe-image">
 						<img
@@ -110,7 +126,13 @@
 							<h3>{recipe.title}</h3>
 							<span class="status-pill ready">Ready</span>
 						</div>
-						<p class="snippet">{previewText(recipe.preview) || 'No preview yet.'}</p>
+						{#if recipe.match_snippet}
+							<p class="snippet">
+								{#each snippetParts(recipe.match_snippet) as part}{#if part.mark}<mark>{part.text}</mark>{:else}{part.text}{/if}{/each}
+							</p>
+						{:else}
+							<p class="snippet">{previewText(recipe.preview) || 'No preview yet.'}</p>
+						{/if}
 						<div class="recipe-foot">
 							<span class="source-name">{recipe.source_filename}</span>
 							<span class="open-label">Open recipe</span>
@@ -272,6 +294,21 @@
 		color: var(--muted);
 	}
 
+	.search-submit {
+		border: 0;
+		border-left: 1px solid var(--line);
+		background: transparent;
+		padding: 2px 0 2px 10px;
+		color: var(--violet);
+		font-size: 12px;
+		font-weight: 700;
+		cursor: pointer;
+	}
+
+	.search-submit:hover {
+		color: var(--plum);
+	}
+
 	.search:focus-within {
 		border-bottom-color: var(--violet);
 	}
@@ -354,6 +391,13 @@
 		line-clamp: 3;
 		-webkit-box-orient: vertical;
 		overflow: hidden;
+	}
+
+	.snippet mark {
+		background: var(--petal);
+		color: var(--ink);
+		padding: 0 2px;
+		border-radius: 2px;
 	}
 
 	.recipe-foot {

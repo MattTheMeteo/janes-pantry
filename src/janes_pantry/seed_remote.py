@@ -170,6 +170,27 @@ def _page_statements(
                 ],
             }
         )
+
+    statements.extend(
+        [
+            {
+                "sql": "DELETE FROM recipes_fts WHERE recipe_id = ?",
+                "params": [recipe_id],
+            },
+            {
+                "sql": (
+                    "INSERT INTO recipes_fts (recipe_id, title, body) VALUES (?, ?, ?)"
+                ),
+                "params": [
+                    recipe_id,
+                    page["title"],
+                    "\n".join(
+                        str(block.get("text", "")) for block in page.get("blocks", [])
+                    ),
+                ],
+            },
+        ]
+    )
     return statements
 
 

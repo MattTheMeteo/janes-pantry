@@ -1,12 +1,14 @@
-import { getEnv, getJobCounts, listRecipes } from '#lib/server/db';
+import { getEnv, getJobCounts, listRecipes, searchRecipes } from '#lib/server/db';
 import type { PageServerLoad } from './$types';
 
-export const load: PageServerLoad = async () => {
+export const load: PageServerLoad = async ({ url }) => {
 	const env = getEnv();
-	const [recipes, jobCounts] = await Promise.all([
+	const query = (url.searchParams.get('q') ?? '').trim();
+	const [allRecipes, jobCounts] = await Promise.all([
 		listRecipes(env),
 		getJobCounts(env)
 	]);
+	const recipes = query ? await searchRecipes(env, query) : allRecipes;
 
-	return { recipes, jobCounts };
+	return { recipes, jobCounts, query, featured: allRecipes[0] ?? null };
 };

@@ -42,3 +42,19 @@ INSERT INTO recipe_blocks (recipe_id, block_index, label, block_order, bbox_json
 	('sample-cornbread', 6, 'text', 7, '[0,0,0,0]', '1 cup buttermilk'),
 	('sample-cornbread', 7, 'text', 8, '[0,0,0,0]', 'Pinch of salt'),
 	('sample-cornbread', 8, 'text', 9, '[0,0,0,0]', 'Bake at 400 degrees F for 25 minutes');
+
+DELETE FROM recipes_fts WHERE recipe_id = 'sample-cornbread';
+
+INSERT INTO recipes_fts (recipe_id, title, body) VALUES (
+	'sample-cornbread',
+	'Grandma''s Cornbread',
+	'Jane''s Pantry' || char(10) ||
+	'Handwritten recipe card' || char(10) ||
+	'Grandma''s Cornbread' || char(10) ||
+	'1 cup cornmeal' || char(10) ||
+	'1 cup flour' || char(10) ||
+	'2 eggs' || char(10) ||
+	'1 cup buttermilk' || char(10) ||
+	'Pinch of salt' || char(10) ||
+	'Bake at 400 degrees F for 25 minutes'
+);
