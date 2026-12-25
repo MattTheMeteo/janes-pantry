@@ -42,10 +42,7 @@
 				<FlowerMark size={24} />
 				Jane's Pantry
 			</span>
-			<span class="footer-note">
-				A family recipe box. Photos are stored privately and read by our local AI model, never
-				sent to a hosted OCR service.
-			</span>
+			<span class="footer-note">Jane Moore's Recipe Box</span>
 		</div>
 	</footer>
 </div>
