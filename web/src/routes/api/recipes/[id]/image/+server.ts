@@ -1,10 +1,10 @@
 import { error } from '@sveltejs/kit';
-import { getEnv, getRecipeOriginalKey } from '#lib/server/db';
+import { getEnv, getRecipeImageKey } from '#lib/server/db';
 import type { RequestHandler } from './$types';
 
-export const GET: RequestHandler = async ({ params }) => {
+export const GET: RequestHandler = async ({ params, request }) => {
 	const env = getEnv();
-	const key = await getRecipeOriginalKey(env, params.id);
+	const key = await getRecipeImageKey(env, params.id);
 	if (!key) {
 		error(404, 'No original image is stored for this recipe');
 	}
@@ -12,6 +12,17 @@ export const GET: RequestHandler = async ({ params }) => {
 	const object = await env.BUCKET.get(key);
 	if (!object) {
 		error(404, 'Original image not found');
+	}
+
+	const ifNoneMatch = request.headers.get('if-none-match');
+	if (ifNoneMatch && ifNoneMatch === object.httpEtag) {
+		return new Response(null, {
+			status: 304,
+			headers: {
+				etag: object.httpEtag,
+				'cache-control': 'private, max-age=3600'
+			}
+		});
 	}
 
 	const headers = new Headers();

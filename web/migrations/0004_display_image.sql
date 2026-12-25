@@ -1,0 +1,1 @@
+ALTER TABLE recipes ADD COLUMN display_key TEXT NOT NULL DEFAULT '';

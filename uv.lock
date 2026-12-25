@@ -1087,6 +1087,7 @@ name = "janes-pantry"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "httpx" },
     { name = "numpy" },
     { name = "paddleocr", extra = ["all"] },
     { name = "paddlepaddle-gpu" },
@@ -1104,6 +1105,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "httpx", specifier = ">=0.28.0" },
     { name = "numpy", specifier = ">=2.3.5" },
     { name = "paddleocr", extras = ["all"], specifier = ">=3.8.0" },
     { name = "paddlepaddle-gpu", specifier = "==3.4.0", index = "https://www.paddlepaddle.org.cn/packages/stable/cu130/" },

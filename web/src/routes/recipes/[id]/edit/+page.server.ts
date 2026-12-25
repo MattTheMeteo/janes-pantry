@@ -1,14 +1,23 @@
 import { error, fail, redirect } from '@sveltejs/kit';
-import { getEnv, getRecipe, updateRecipe, type RecipeEditBlock } from '#lib/server/db';
+import {
+	getAccessUserName,
+	getEnv,
+	getRecipe,
+	updateRecipe,
+	type RecipeEditBlock
+} from '#lib/server/db';
 import type { Actions, PageServerLoad } from './$types';
 
-export const load: PageServerLoad = async ({ params }) => {
+export const load: PageServerLoad = async ({ params, request }) => {
 	const env = getEnv();
 	const recipe = await getRecipe(env, params.id);
 	if (!recipe) {
 		error(404, 'Recipe not found');
 	}
-	return { recipe };
+	return {
+		recipe,
+		defaultUserName: getAccessUserName(request)
+	};
 };
 
 function parseBox(raw: string): number[] {

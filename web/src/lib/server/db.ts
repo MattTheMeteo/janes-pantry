@@ -14,6 +14,7 @@ const ALLOWED_UPLOAD_SUFFIXES = new Set([
 ]);
 
 export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+const STALE_CLAIM_MS = 15 * 60 * 1000;
 
 export interface RecipeSummary {
 	id: string;
@@ -34,8 +35,15 @@ export interface RecipeBlock {
 	text: string;
 }
 
+export interface RecipeSiblingPage {
+	id: string;
+	title: string;
+	source_page_number: number;
+}
+
 export interface RecipeDetail extends RecipeSummary {
 	original_key: string;
+	display_key: string;
 	markdown: string;
 	source_page_number: number;
 	source_page_count: number;
@@ -89,6 +97,7 @@ export interface WorkerPagePayload {
 	title?: string;
 	preview?: string;
 	markdown?: string;
+	display_image_base64?: string;
 	blocks: Array<{
 		text?: string;
 		label?: string;
@@ -109,6 +118,17 @@ export function getEnv(): Env {
 	return cloudflareEnv;
 }
 
+export function getAccessUserName(request: Request): string {
+	const email = request.headers.get('cf-access-authenticated-user-email')?.trim();
+	if (!email) return '';
+	const local = email.split('@')[0] ?? '';
+	return local
+		.split(/[._-]+/)
+		.filter(Boolean)
+		.map((part) => part[0].toUpperCase() + part.slice(1))
+		.join(' ');
+}
+
 export function hasAllowedUploadSuffix(filename: string): boolean {
 	const match = filename.toLowerCase().match(/\.[^.]+$/);
 	return Boolean(match && ALLOWED_UPLOAD_SUFFIXES.has(match[0]));
@@ -124,15 +144,36 @@ function normalizeBoolean(value: unknown): boolean {
 	return value === true || value === 1 || value === '1';
 }
 
-export async function listRecipes(
-	env: Env
-): Promise<RecipeSummary[]> {
+export async function listAuthors(env: Env): Promise<string[]> {
 	const { results } = await env.DB.prepare(
-		`SELECT id, title, author, source_filename, preview, created_at,
-			CASE WHEN original_key != '' THEN 1 ELSE 0 END AS has_original
-		 FROM recipes
-		 ORDER BY created_at DESC`
-	).all<Omit<RecipeSummary, 'has_original'> & { has_original: unknown }>();
+		`SELECT DISTINCT author FROM recipes WHERE TRIM(author) != '' ORDER BY author ASC`
+	).all<{ author: string }>();
+	return (results ?? []).map((row) => row.author);
+}
+
+export async function listRecipes(
+	env: Env,
+	author?: string
+): Promise<RecipeSummary[]> {
+	const trimmedAuthor = author?.trim();
+	const stmt = trimmedAuthor
+		? env.DB.prepare(
+				`SELECT id, title, author, source_filename, preview, created_at,
+					CASE WHEN display_key != '' OR original_key != '' THEN 1 ELSE 0 END AS has_original
+				 FROM recipes
+				 WHERE author = ?
+				 ORDER BY created_at DESC`
+			).bind(trimmedAuthor)
+		: env.DB.prepare(
+				`SELECT id, title, author, source_filename, preview, created_at,
+					CASE WHEN display_key != '' OR original_key != '' THEN 1 ELSE 0 END AS has_original
+				 FROM recipes
+				 ORDER BY created_at DESC`
+			);
+
+	const { results } = await stmt.all<
+		Omit<RecipeSummary, 'has_original'> & { has_original: unknown }
+	>();
 
 	return (results ?? []).map((row) => ({
 		...row,
@@ -148,22 +189,38 @@ function buildFtsQuery(query: string): string | null {
 
 export async function searchRecipes(
 	env: Env,
-	query: string
+	query: string,
+	author?: string
 ): Promise<RecipeSummary[]> {
 	const ftsQuery = buildFtsQuery(query);
 	if (!ftsQuery) return [];
 
-	const { results } = await env.DB.prepare(
-		`SELECT r.id, r.title, r.author, r.source_filename, r.preview, r.created_at,
-			CASE WHEN r.original_key != '' THEN 1 ELSE 0 END AS has_original,
-			snippet(recipes_fts, 2, '«', '»', '…', 16) AS match_snippet,
-			bm25(recipes_fts, 8.0, 1.0) AS rank
-		 FROM recipes_fts
-		 JOIN recipes r ON r.id = recipes_fts.recipe_id
-		 WHERE recipes_fts MATCH ?
-		 ORDER BY rank
-		 LIMIT 100`
-	).bind(ftsQuery).all<
+	const trimmedAuthor = author?.trim();
+	const stmt = trimmedAuthor
+		? env.DB.prepare(
+				`SELECT r.id, r.title, r.author, r.source_filename, r.preview, r.created_at,
+					CASE WHEN r.display_key != '' OR r.original_key != '' THEN 1 ELSE 0 END AS has_original,
+					snippet(recipes_fts, 2, '«', '»', '…', 16) AS match_snippet,
+					bm25(recipes_fts, 8.0, 1.0) AS rank
+				 FROM recipes_fts
+				 JOIN recipes r ON r.id = recipes_fts.recipe_id
+				 WHERE recipes_fts MATCH ? AND r.author = ?
+				 ORDER BY rank
+				 LIMIT 100`
+			).bind(ftsQuery, trimmedAuthor)
+		: env.DB.prepare(
+				`SELECT r.id, r.title, r.author, r.source_filename, r.preview, r.created_at,
+					CASE WHEN r.display_key != '' OR r.original_key != '' THEN 1 ELSE 0 END AS has_original,
+					snippet(recipes_fts, 2, '«', '»', '…', 16) AS match_snippet,
+					bm25(recipes_fts, 8.0, 1.0) AS rank
+				 FROM recipes_fts
+				 JOIN recipes r ON r.id = recipes_fts.recipe_id
+				 WHERE recipes_fts MATCH ?
+				 ORDER BY rank
+				 LIMIT 100`
+			).bind(ftsQuery);
+
+	const { results } = await stmt.all<
 		Omit<RecipeSummary, 'has_original'> & {
 			has_original: unknown;
 			match_snippet: string | null;
@@ -188,9 +245,9 @@ export async function getRecipe(
 	id: string
 ): Promise<RecipeDetail | null> {
 	const recipe = await env.DB.prepare(
-		`SELECT id, title, author, source_filename, preview, created_at, original_key,
-			markdown, source_page_number, source_page_count,
-			CASE WHEN original_key != '' THEN 1 ELSE 0 END AS has_original
+		`SELECT id, title, author, source_filename, preview, created_at,
+			original_key, display_key, markdown, source_page_number, source_page_count,
+			CASE WHEN display_key != '' OR original_key != '' THEN 1 ELSE 0 END AS has_original
 		 FROM recipes
 		 WHERE id = ?`
 	).bind(id).first<
@@ -213,14 +270,29 @@ export async function getRecipe(
 	};
 }
 
-export async function getRecipeOriginalKey(
+export async function listSiblingPages(
+	env: Env,
+	originalKey: string
+): Promise<RecipeSiblingPage[]> {
+	if (!originalKey) return [];
+	const { results } = await env.DB.prepare(
+		`SELECT id, title, source_page_number
+		 FROM recipes
+		 WHERE original_key = ?
+		 ORDER BY source_page_number ASC, id ASC`
+	).bind(originalKey).all<RecipeSiblingPage>();
+	return results ?? [];
+}
+
+export async function getRecipeImageKey(
 	env: Env,
 	id: string
 ): Promise<string | null> {
 	const row = await env.DB.prepare(
-		'SELECT original_key FROM recipes WHERE id = ?'
-	).bind(id).first<{ original_key: string }>();
-	return row?.original_key || null;
+		'SELECT display_key, original_key FROM recipes WHERE id = ?'
+	).bind(id).first<{ display_key: string; original_key: string }>();
+	if (!row) return null;
+	return row.display_key || row.original_key || null;
 }
 
 export async function listRecipeEdits(
@@ -440,15 +512,16 @@ export async function createUploadJob(
 	file: File
 ): Promise<string> {
 	const filename = sanitizeFilename(file.name || 'upload');
-	const suffixMatch = filename.toLowerCase().match(/\.[^.]+$/);
-	if (!suffixMatch || !ALLOWED_UPLOAD_SUFFIXES.has(suffixMatch[0])) {
-		throw new Error(`Unsupported file type: ${filename}`);
+	if (!hasAllowedUploadSuffix(filename)) {
+		throw new Error(
+			`${filename} is not a supported file type. Upload JPG, PNG, HEIC, TIFF, WebP, BMP, or PDF.`
+		);
 	}
 	if (file.size === 0) {
 		throw new Error(`File is empty: ${filename}`);
 	}
 	if (file.size > MAX_UPLOAD_BYTES) {
-		throw new Error(`File is too large: ${filename} (max 50 MB)`);
+		throw new Error(`${filename} is larger than the 50 MB upload limit.`);
 	}
 
 	const id = crypto.randomUUID();
@@ -456,9 +529,22 @@ export async function createUploadJob(
 	const contentType = file.type || 'application/octet-stream';
 	const now = new Date().toISOString();
 
-	await env.BUCKET.put(objectKey, await file.arrayBuffer(), {
-		httpMetadata: { contentType }
-	});
+	// Stream into R2 via FixedLengthStream when available in Workers so large
+	// uploads do not buffer the entire file in Worker RAM.
+	if (typeof FixedLengthStream === 'function') {
+		const fixed = new FixedLengthStream(file.size);
+		const pipePromise = file.stream().pipeTo(fixed.writable);
+		await Promise.all([
+			pipePromise,
+			env.BUCKET.put(objectKey, fixed.readable, {
+				httpMetadata: { contentType }
+			})
+		]);
+	} else {
+		await env.BUCKET.put(objectKey, await file.arrayBuffer(), {
+			httpMetadata: { contentType }
+		});
+	}
 
 	try {
 		await env.DB.prepare(
@@ -477,14 +563,19 @@ export async function createUploadJob(
 export async function claimNextJob(
 	env: Env
 ): Promise<Pick<UploadJobRecord, 'id' | 'filename' | 'content_type' | 'object_key'> | null> {
+	const staleCutoff = new Date(Date.now() - STALE_CLAIM_MS).toISOString();
+
 	for (let attempt = 0; attempt < 5; attempt += 1) {
 		const candidate = await env.DB.prepare(
 			`SELECT id, filename, content_type, object_key
 			 FROM upload_jobs
 			 WHERE status = 'queued'
+			    OR (status = 'processing' AND claimed_at IS NOT NULL AND claimed_at < ?)
 			 ORDER BY created_at ASC, id ASC
 			 LIMIT 1`
-		).first<Pick<UploadJobRecord, 'id' | 'filename' | 'content_type' | 'object_key'>>();
+		)
+			.bind(staleCutoff)
+			.first<Pick<UploadJobRecord, 'id' | 'filename' | 'content_type' | 'object_key'>>();
 
 		if (!candidate) return null;
 
@@ -492,8 +583,11 @@ export async function claimNextJob(
 		const result = await env.DB.prepare(
 			`UPDATE upload_jobs
 			 SET status = 'processing', claimed_at = ?, updated_at = ?
-			 WHERE id = ? AND status = 'queued'`
-		).bind(now, now, candidate.id).run();
+			 WHERE id = ?
+			   AND (status = 'queued' OR (status = 'processing' AND claimed_at < ?))`
+		)
+			.bind(now, now, candidate.id, staleCutoff)
+			.run();
 
 		if ((result.meta.changes ?? 0) > 0) {
 			return candidate;
@@ -552,6 +646,15 @@ function derivePreview(page: WorkerPagePayload, title: string): string {
 	return truncate(texts.join(' · '), 240);
 }
 
+function decodeBase64(encoded: string): Uint8Array {
+	const binary = atob(encoded);
+	const bytes = new Uint8Array(binary.length);
+	for (let i = 0; i < binary.length; i += 1) {
+		bytes[i] = binary.charCodeAt(i);
+	}
+	return bytes;
+}
+
 export async function completeJob(
 	env: Env,
 	jobId: string,
@@ -569,64 +672,89 @@ export async function completeJob(
 	}
 
 	const recipeIds: string[] = [];
+	const statements: D1PreparedStatement[] = [];
+	const uploadedDisplayKeys: string[] = [];
 	const now = new Date().toISOString();
 
-	for (const [index, page] of pages.entries()) {
-		const blocks = Array.isArray(page.blocks) ? page.blocks : [];
-		const title = deriveTitle(page, job.filename);
-		const preview = derivePreview(page, title);
-		const recipeId = crypto.randomUUID();
-		recipeIds.push(recipeId);
+	try {
+		for (const [index, page] of pages.entries()) {
+			const blocks = Array.isArray(page.blocks) ? page.blocks : [];
+			const title = deriveTitle(page, job.filename);
+			const preview = derivePreview(page, title);
+			const recipeId = crypto.randomUUID();
+			recipeIds.push(recipeId);
 
-		await env.DB.prepare(
-			`INSERT INTO recipes (
-				id, title, source_filename, original_key, markdown, preview,
-				source_page_number, source_page_count, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-		).bind(
-			recipeId,
-			title,
-			job.filename,
-			job.object_key,
-			page.markdown ?? '',
-			preview,
-			page.page_number ?? index + 1,
-			page.page_count ?? pages.length,
-			now,
-			now
-		).run();
+			let displayKey = '';
+			if (page.display_image_base64) {
+				displayKey = `display/${jobId}/${recipeId}.jpg`;
+				await env.BUCKET.put(displayKey, decodeBase64(page.display_image_base64), {
+					httpMetadata: { contentType: 'image/jpeg' }
+				});
+				uploadedDisplayKeys.push(displayKey);
+			}
 
-		for (const [blockIndex, block] of blocks.entries()) {
-			await env.DB.prepare(
-				`INSERT INTO recipe_blocks (
-					recipe_id, block_index, label, block_order, bbox_json, text
-				) VALUES (?, ?, ?, ?, ?, ?)`
-			).bind(
-				recipeId,
-				blockIndex,
-				block.label ?? '',
-				block.order ?? null,
-				JSON.stringify(block.box ?? []),
-				block.text ?? ''
-			).run();
+			statements.push(
+				env.DB.prepare(
+					`INSERT INTO recipes (
+						id, title, source_filename, original_key, display_key, markdown, preview,
+						source_page_number, source_page_count, created_at, updated_at
+					) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+				).bind(
+					recipeId,
+					title,
+					job.filename,
+					job.object_key,
+					displayKey,
+					page.markdown ?? '',
+					preview,
+					page.page_number ?? index + 1,
+					page.page_count ?? pages.length,
+					now,
+					now
+				)
+			);
+
+			for (const [blockIndex, block] of blocks.entries()) {
+				statements.push(
+					env.DB.prepare(
+						`INSERT INTO recipe_blocks (
+							recipe_id, block_index, label, block_order, bbox_json, text
+						) VALUES (?, ?, ?, ?, ?, ?)`
+					).bind(
+						recipeId,
+						blockIndex,
+						block.label ?? '',
+						block.order ?? null,
+						JSON.stringify(block.box ?? []),
+						block.text ?? ''
+					)
+				);
+			}
+
+			statements.push(
+				...searchIndexStatements(
+					env,
+					recipeId,
+					title,
+					blocks.map((block) => block.text ?? '').join('\n')
+				)
+			);
 		}
 
-		await env.DB.batch(
-			searchIndexStatements(
-				env,
-				recipeId,
-				title,
-				blocks.map((block) => block.text ?? '').join('\n')
-			)
+		statements.push(
+			env.DB.prepare(
+				`UPDATE upload_jobs
+				 SET status = 'done', error = NULL, recipe_id = ?,
+					updated_at = ?, completed_at = ?
+				 WHERE id = ?`
+			).bind(recipeIds[0], now, now, jobId)
 		);
-	}
 
-	await env.DB.prepare(
-		`UPDATE upload_jobs
-		 SET status = 'done', error = NULL, recipe_id = ?,
-			updated_at = ?, completed_at = ?
-		 WHERE id = ?`
-	).bind(recipeIds[0], now, now, jobId).run();
+		await env.DB.batch(statements);
+	} catch (error) {
+		await Promise.all(uploadedDisplayKeys.map((key) => env.BUCKET.delete(key)));
+		throw error;
+	}
 
 	return recipeIds;
 }

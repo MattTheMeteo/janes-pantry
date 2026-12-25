@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { invalidateAll } from '$app/navigation';
+	import { formatRelativeTime } from '#lib/recipes';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
@@ -24,11 +25,6 @@
 		}, 10000);
 		return () => clearInterval(timer);
 	});
-
-	function when(value: string | null): string {
-		if (!value) return '—';
-		return value.replace('T', ' ').slice(0, 16) + ' UTC';
-	}
 </script>
 
 <svelte:head>
@@ -131,7 +127,7 @@
 								</div>
 							</td>
 							<td><span class="status-pill {job.status}">{job.status}</span></td>
-							<td class="when">{when(job.created_at)}</td>
+							<td class="when" title={job.created_at ?? undefined}>{formatRelativeTime(job.created_at)}</td>
 							<td class="job-action">
 								{#if job.status === 'done' && job.recipe_id}
 									<a class="open-link" href={`/recipes/${job.recipe_id}`}>Open recipe</a>

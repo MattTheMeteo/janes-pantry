@@ -12,3 +12,14 @@ output "r2_bucket_name" {
   description = "R2 bucket name for uploaded originals"
   value       = cloudflare_r2_bucket.uploads.name
 }
+
+output "worker_access_client_id" {
+  description = "Cloudflare Access Service Token Client ID for janes-pantry-worker"
+  value       = try(cloudflare_zero_trust_access_service_token.ocr_worker[0].client_id, null)
+}
+
+output "worker_access_client_secret" {
+  description = "Cloudflare Access Service Token Client Secret for janes-pantry-worker"
+  value       = try(cloudflare_zero_trust_access_service_token.ocr_worker[0].client_secret, null)
+  sensitive   = true
+}

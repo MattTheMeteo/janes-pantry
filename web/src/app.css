@@ -82,10 +82,6 @@ select {
 	outline-offset: 3px;
 }
 
-.serif {
-	font-family: var(--display);
-}
-
 .shell {
 	width: min(1180px, calc(100% - 44px));
 	margin: 0 auto;
@@ -226,7 +222,6 @@ select {
 	border: 1px solid rgba(110, 72, 161, 0.14);
 }
 
-.status-pill.ready,
 .status-pill.done {
 	color: var(--green);
 	background: var(--green-soft);
@@ -238,7 +233,6 @@ select {
 	background: var(--lilac-soft);
 }
 
-.status-pill.error,
 .status-pill.failed {
 	color: var(--red);
 	background: var(--red-soft);
@@ -363,5 +357,27 @@ select {
 		animation-iteration-count: 1 !important;
 		scroll-behavior: auto !important;
 		transition-duration: 0.01ms !important;
+	}
+}
+
+@media print {
+	body {
+		background: #fff;
+		color: #000;
+	}
+
+	.site-header,
+	.site-footer,
+	.no-print {
+		display: none !important;
+	}
+
+	.shell {
+		width: 100%;
+		margin: 0;
+	}
+
+	.page {
+		padding: 0;
 	}
 }

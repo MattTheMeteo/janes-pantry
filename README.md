@@ -48,11 +48,14 @@ set -a; . ~/.config/cloudflare/janes-pantry-opentofu.env; set +a
 uv run janes-pantry-seed /path/to/photos \
   --account-id <account-id> \
   --database-id <d1-database-id> \
-  --bucket janes-pantry-uploads
+  --bucket janes-pantry-uploads \
+  --skip-existing
 ```
 
 The Cloudflare API token comes from `CLOUDFLARE_API_TOKEN`; no credentials are stored in
-the repo. Seeded recipes use deterministic IDs so rerunning updates instead of duplicating.
+the repo. Seeded recipes use deterministic IDs and upsert via `ON CONFLICT` so rerunning
+updates OCR text without wiping family edits or comments (pass `--skip-existing` to skip
+already-seeded files entirely).
 
 ## Development
 

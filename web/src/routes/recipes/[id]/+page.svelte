@@ -1,100 +1,190 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { enhance } from '$app/forms';
+	import { filterVisibleBlocks, formatDate } from '#lib/recipes';
 	import type { PageProps } from './$types';
+
+	const NAME_STORAGE_KEY = 'janes_pantry_family_name';
 
 	let { data, form }: PageProps = $props();
 	let recipe = $derived(data.recipe);
 	let edits = $derived(data.edits);
 	let comments = $derived(data.comments);
-	let commentAuthor = $state(untrack(() => form?.commentAuthor ?? ''));
-	let commentBody = $state(untrack(() => form?.commentBody ?? ''));
+	let siblings = $derived(data.siblings);
+	let visibleBlocks = $derived(filterVisibleBlocks(recipe.blocks, recipe.title));
+
+	let currentSiblingIndex = $derived(siblings.findIndex((item) => item.id === recipe.id));
+	let prevPage = $derived(currentSiblingIndex > 0 ? siblings[currentSiblingIndex - 1] : null);
+	let nextPage = $derived(
+		currentSiblingIndex >= 0 && currentSiblingIndex < siblings.length - 1
+			? siblings[currentSiblingIndex + 1]
+			: null
+	);
+
+	let commentAuthor = $state('');
+	let commentBody = $state('');
+	let postingComment = $state(false);
+	let checkedBlocks = $state<Record<number, boolean>>({});
+	let lightboxOpen = $state(false);
+	let rotation = $state(0);
+	let wakeLockActive = $state(false);
+	let wakeLockSupported = $state(false);
+	let wakeLockSentinel: WakeLockSentinel | null = null;
 
 	$effect(() => {
-		const failure = form as
-			| { error?: string; commentAuthor?: string; commentBody?: string }
-			| null
-			| undefined;
-		if (failure?.error) {
-			const failedAuthor = failure.commentAuthor;
-			const failedBody = failure.commentBody;
-			untrack(() => {
-				commentAuthor = failedAuthor ?? commentAuthor;
-				commentBody = failedBody ?? commentBody;
+		// Reset per-recipe ephemeral state when navigating between recipes.
+		void recipe.id;
+		checkedBlocks = {};
+		lightboxOpen = false;
+		rotation = 0;
+	});
+
+	$effect(() => {
+		wakeLockSupported = typeof navigator !== 'undefined' && 'wakeLock' in navigator;
+		try {
+			const saved = localStorage.getItem(NAME_STORAGE_KEY);
+			if (!commentAuthor) {
+				commentAuthor = saved || data.defaultUserName || '';
+			}
+		} catch {
+			if (!commentAuthor && data.defaultUserName) {
+				commentAuthor = data.defaultUserName;
+			}
+		}
+		return () => {
+			void releaseWakeLock();
+		};
+	});
+
+	async function toggleWakeLock() {
+		if (wakeLockActive) {
+			await releaseWakeLock();
+			return;
+		}
+		try {
+			wakeLockSentinel = await navigator.wakeLock.request('screen');
+			wakeLockActive = true;
+			wakeLockSentinel.addEventListener('release', () => {
+				wakeLockActive = false;
+				wakeLockSentinel = null;
 			});
+		} catch {
+			wakeLockActive = false;
 		}
-	});
+	}
 
-	let visibleBlocks = $derived.by(() => {
-		const blocks = recipe.blocks.filter((block) => block.text.trim().length > 0);
-		const titleIndex = blocks.findIndex(
-			(block) => block.text.trim().toLowerCase() === recipe.title.trim().toLowerCase()
-		);
-		return blocks.filter(
-			(block, index) =>
-				index !== titleIndex &&
-				!['header', 'footer', 'number', 'header_image', 'footer_image'].includes(block.label)
-		);
-	});
-
-	const MONTHS = [
-		'Jan',
-		'Feb',
-		'Mar',
-		'Apr',
-		'May',
-		'Jun',
-		'Jul',
-		'Aug',
-		'Sep',
-		'Oct',
-		'Nov',
-		'Dec'
-	];
-
-	function dateLabel(value: string): string {
-		const [year, month, day] = value.slice(0, 10).split('-');
-		const monthIndex = Number(month) - 1;
-		if (!year || !day || !Number.isInteger(monthIndex) || !MONTHS[monthIndex]) {
-			return value.slice(0, 10);
+	async function releaseWakeLock() {
+		if (wakeLockSentinel) {
+			try {
+				await wakeLockSentinel.release();
+			} catch {
+				// Ignore release errors when tab is already hidden.
+			}
+			wakeLockSentinel = null;
 		}
-		return `${MONTHS[monthIndex]} ${Number(day)}, ${year}`;
+		wakeLockActive = false;
+	}
+
+	function toggleBlock(blockIndex: number) {
+		checkedBlocks = {
+			...checkedBlocks,
+			[blockIndex]: !checkedBlocks[blockIndex]
+		};
+	}
+
+	function rememberName(name: string) {
+		const trimmed = name.trim();
+		if (!trimmed) return;
+		try {
+			localStorage.setItem(NAME_STORAGE_KEY, trimmed);
+		} catch {
+			// Ignore storage quota / privacy mode errors.
+		}
+	}
+
+	function onKeydown(event: KeyboardEvent) {
+		if (event.key === 'Escape' && lightboxOpen) {
+			lightboxOpen = false;
+		}
 	}
 </script>
+
+<svelte:window onkeydown={onKeydown} />
 
 <svelte:head>
 	<title>{recipe.title} · Jane's Pantry</title>
 </svelte:head>
 
 <div class="recipe-page">
-	<div class="back-row">
+	<div class="back-row no-print">
 		<a class="back-link" href="/">Back to the recipe box</a>
 		<div class="actions">
+			{#if wakeLockSupported}
+				<button
+					class={{ btn: true, secondary: !wakeLockActive, small: true }}
+					type="button"
+					aria-pressed={wakeLockActive}
+					onclick={toggleWakeLock}
+				>
+					{wakeLockActive ? 'Screen awake ✓' : 'Keep screen awake'}
+				</button>
+			{/if}
+			<button class="btn secondary small" type="button" onclick={() => window.print()}>
+				Print card
+			</button>
 			<a class="btn small" href={`/recipes/${recipe.id}/edit`}>Edit recipe</a>
 			{#if recipe.markdown}
-				<a class="btn secondary small" href={`/api/recipes/${recipe.id}/markdown`}>Download Markdown</a>
+				<a class="btn secondary small" href={`/api/recipes/${recipe.id}/markdown`}>
+					Download Markdown
+				</a>
 			{/if}
 		</div>
 	</div>
 
 	{#if data.saved}
-		<div class="saved-notice" role="status">Changes saved to the recipe box.</div>
+		<div class="saved-notice no-print" role="status">Changes saved to the recipe box.</div>
 	{/if}
 	{#if data.commented}
-		<div class="saved-notice" role="status">Comment added.</div>
+		<div class="saved-notice no-print" role="status">Comment added.</div>
+	{/if}
+
+	{#if siblings.length > 1}
+		<nav class="sibling-nav no-print" aria-label="Recipe pages">
+			<span>Page {recipe.source_page_number} of {recipe.source_page_count}</span>
+			<div class="sibling-links">
+				{#if prevPage}
+					<a class="btn secondary small" href={`/recipes/${prevPage.id}`}>
+						← Page {prevPage.source_page_number}
+					</a>
+				{/if}
+				{#if nextPage}
+					<a class="btn secondary small" href={`/recipes/${nextPage.id}`}>
+						Page {nextPage.source_page_number} →
+					</a>
+				{/if}
+			</div>
+		</nav>
 	{/if}
 
 	<div class="recipe-layout">
-		<figure class="image-panel">
-			<img
-				src={recipe.has_original ? `/api/recipes/${recipe.id}/image` : '/sample-card.jpg'}
-				alt={`Original recipe card for ${recipe.title}`}
-			/>
+		<figure class="image-panel no-print">
+			<button
+				class="image-trigger"
+				type="button"
+				onclick={() => (lightboxOpen = true)}
+				aria-label="Inspect original recipe card full size"
+			>
+				<img
+					src={recipe.has_original ? `/api/recipes/${recipe.id}/image` : '/sample-card.jpg'}
+					alt={`Original recipe card for ${recipe.title}`}
+				/>
+				<span class="zoom-hint">Click to zoom & rotate</span>
+			</button>
 			<figcaption>
 				<span>{recipe.source_filename}</span>
 				<span>
 					{recipe.source_page_count > 1
 						? `Page ${recipe.source_page_number} of ${recipe.source_page_count}`
-						: `Added ${dateLabel(recipe.created_at)}`}
+						: `Added ${formatDate(recipe.created_at)}`}
 				</span>
 			</figcaption>
 		</figure>
@@ -105,7 +195,7 @@
 				Recipe by <strong>{recipe.author}</strong>
 				{#if edits.length > 0}
 					<span class="byline-dot" aria-hidden="true">·</span>
-					Last edited by <strong>{edits[0].editor_name}</strong> on {dateLabel(
+					Last edited by <strong>{edits[0].editor_name}</strong> on {formatDate(
 						edits[0].edited_at
 					)}
 				{/if}
@@ -114,6 +204,7 @@
 			{#if visibleBlocks.length === 0}
 				<p class="muted">No recipe text was saved for this card yet.</p>
 			{:else}
+				<p class="cook-hint no-print">Tip: tap any line while cooking to check it off.</p>
 				<div class="blocks">
 					{#each visibleBlocks as block (block.block_index)}
 						{#if ['paragraph_title', 'doc_title'].includes(block.label)}
@@ -121,20 +212,30 @@
 						{:else if block.label === 'abstract'}
 							<p class="block-text note">{block.text}</p>
 						{:else}
-							<p class="block-text">{block.text}</p>
+							<button
+								type="button"
+								class={{ 'block-text': true, 'block-checkable': true, checked: !!checkedBlocks[block.block_index] }}
+								aria-pressed={!!checkedBlocks[block.block_index]}
+								onclick={() => toggleBlock(block.block_index)}
+							>
+								<span class="check-box no-print" aria-hidden="true">
+									{checkedBlocks[block.block_index] ? '✓' : ''}
+								</span>
+								<span>{block.text}</span>
+							</button>
 						{/if}
 					{/each}
 				</div>
 			{/if}
 
 			{#if edits.length > 1}
-				<details class="edit-history">
+				<details class="edit-history no-print">
 					<summary>Edit history ({edits.length})</summary>
 					<ol>
 						{#each edits as edit (edit.id)}
 							<li>
 								<strong>{edit.editor_name}</strong>
-								<span>{dateLabel(edit.edited_at)}</span>
+								<span>{formatDate(edit.edited_at)}</span>
 							</li>
 						{/each}
 					</ol>
@@ -143,7 +244,7 @@
 		</article>
 	</div>
 
-	<section id="comments" class="comments-section" aria-labelledby="comments-title">
+	<section id="comments" class="comments-section no-print" aria-labelledby="comments-title">
 		<div class="comments-heading">
 			<h2 id="comments-title">Comments</h2>
 			<p>
@@ -165,7 +266,7 @@
 							<li class="comment-card">
 								<div class="comment-meta">
 									<strong>{comment.author}</strong>
-									<span>{dateLabel(comment.created_at)}</span>
+									<span>{formatDate(comment.created_at)}</span>
 								</div>
 								<p>{comment.body}</p>
 							</li>
@@ -174,7 +275,21 @@
 				{/if}
 			</div>
 
-			<form class="comment-form" method="POST">
+			<form
+				class="comment-form"
+				method="POST"
+				{@attach enhance(() => {
+					postingComment = true;
+					rememberName(commentAuthor);
+					return async ({ result, update }) => {
+						postingComment = false;
+						if (result.type === 'redirect') {
+							commentBody = '';
+						}
+						await update({ reset: false });
+					};
+				})}
+			>
 				{#if form?.error}
 					<div class="notice" role="alert">{form.error}</div>
 				{/if}
@@ -201,11 +316,45 @@
 						placeholder="Share a note about this recipe"
 					></textarea>
 				</label>
-				<button class="btn" type="submit">Post comment</button>
+				<button class="btn" type="submit" disabled={postingComment}>
+					{postingComment ? 'Posting…' : 'Post comment'}
+				</button>
 			</form>
 		</div>
 	</section>
 </div>
+
+{#if lightboxOpen}
+	<div
+		class="lightbox no-print"
+		role="dialog"
+		aria-modal="true"
+		aria-label={`Original recipe card for ${recipe.title}`}
+	>
+		<div class="lightbox-bar">
+			<span>{recipe.source_filename}</span>
+			<div class="lightbox-controls">
+				<button
+					class="btn secondary small"
+					type="button"
+					onclick={() => (rotation = (rotation + 90) % 360)}
+				>
+					Rotate 90°
+				</button>
+				<button class="btn small" type="button" onclick={() => (lightboxOpen = false)}>
+					Close
+				</button>
+			</div>
+		</div>
+		<div class="lightbox-stage">
+			<img
+				src={recipe.has_original ? `/api/recipes/${recipe.id}/image` : '/sample-card.jpg'}
+				alt={`Original recipe card for ${recipe.title}`}
+				style:transform={`rotate(${rotation}deg)`}
+			/>
+		</div>
+	</div>
+{/if}
 
 <style>
 	.recipe-page {
@@ -250,6 +399,24 @@
 		font-size: 13px;
 	}
 
+	.sibling-nav {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
+		padding: 10px 14px;
+		background: var(--card);
+		border: 1px solid var(--line-strong);
+		border-radius: 3px;
+		font-size: 13px;
+		color: var(--muted);
+	}
+
+	.sibling-links {
+		display: flex;
+		gap: 8px;
+	}
+
 	.recipe-layout {
 		display: grid;
 		grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr);
@@ -267,6 +434,16 @@
 		top: 98px;
 	}
 
+	.image-trigger {
+		position: relative;
+		display: block;
+		width: 100%;
+		padding: 0;
+		border: 0;
+		background: transparent;
+		cursor: zoom-in;
+	}
+
 	.image-panel img {
 		display: block;
 		width: 100%;
@@ -274,6 +451,25 @@
 		object-fit: contain;
 		border: 1px solid rgba(68, 42, 98, 0.12);
 		background: var(--lilac-soft);
+	}
+
+	.zoom-hint {
+		position: absolute;
+		right: 10px;
+		bottom: 10px;
+		padding: 4px 8px;
+		border-radius: 3px;
+		background: rgba(43, 27, 63, 0.78);
+		color: #fff9ff;
+		font-size: 11px;
+		font-weight: 700;
+		opacity: 0;
+		transition: opacity 0.15s ease;
+	}
+
+	.image-trigger:hover .zoom-hint,
+	.image-trigger:focus-visible .zoom-hint {
+		opacity: 1;
 	}
 
 	.image-panel figcaption {
@@ -321,7 +517,7 @@
 	}
 
 	.byline {
-		margin: 0 0 24px;
+		margin: 0 0 16px;
 		color: var(--muted);
 		font-size: 13px;
 		line-height: 1.5;
@@ -337,9 +533,15 @@
 		color: var(--line-strong);
 	}
 
+	.cook-hint {
+		margin: 0 0 14px;
+		font-size: 12px;
+		color: var(--muted);
+	}
+
 	.blocks {
 		display: grid;
-		gap: 17px;
+		gap: 14px;
 	}
 
 	.block-title {
@@ -357,6 +559,50 @@
 		white-space: pre-line;
 		color: #3a2a4a;
 		max-width: 62ch;
+	}
+
+	.block-checkable {
+		display: flex;
+		align-items: flex-start;
+		gap: 11px;
+		width: 100%;
+		padding: 4px 6px;
+		margin: -4px -6px;
+		border: 0;
+		border-radius: 4px;
+		background: transparent;
+		text-align: left;
+		cursor: pointer;
+		transition: background 0.12s ease, opacity 0.12s ease;
+	}
+
+	.block-checkable:hover {
+		background: #faf3ff;
+	}
+
+	.check-box {
+		flex: 0 0 auto;
+		width: 20px;
+		height: 20px;
+		margin-top: 6px;
+		border: 1.5px solid var(--line-strong);
+		border-radius: 3px;
+		display: grid;
+		place-items: center;
+		font-size: 13px;
+		font-weight: 700;
+		color: var(--green);
+		background: var(--card);
+	}
+
+	.block-checkable.checked {
+		opacity: 0.55;
+		text-decoration: line-through;
+	}
+
+	.block-checkable.checked .check-box {
+		background: var(--green-soft);
+		border-color: var(--green);
 	}
 
 	.block-text.note {
@@ -536,14 +782,47 @@
 		border-color: var(--violet);
 	}
 
-	.comment-field input:focus-visible,
-	.comment-field textarea:focus-visible {
-		outline: 3px solid var(--violet-bright);
-		outline-offset: 2px;
-	}
-
 	.comment-form .btn {
 		justify-self: start;
+	}
+
+	.lightbox {
+		position: fixed;
+		inset: 0;
+		z-index: 100;
+		background: rgba(24, 12, 38, 0.92);
+		display: grid;
+		grid-template-rows: auto 1fr;
+		padding: 18px;
+		gap: 14px;
+	}
+
+	.lightbox-bar {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
+		color: #f4eefb;
+		font-size: 14px;
+	}
+
+	.lightbox-controls {
+		display: flex;
+		gap: 8px;
+	}
+
+	.lightbox-stage {
+		display: grid;
+		place-items: center;
+		overflow: auto;
+	}
+
+	.lightbox-stage img {
+		max-width: 92vw;
+		max-height: 82vh;
+		object-fit: contain;
+		border-radius: 3px;
+		transition: transform 0.2s ease;
 	}
 
 	@media (max-width: 900px) {
@@ -573,6 +852,27 @@
 
 		.comments-layout {
 			grid-template-columns: 1fr;
+		}
+	}
+
+	@media print {
+		.recipe-layout {
+			display: block;
+		}
+
+		.paper-panel {
+			box-shadow: none;
+			border: 1px solid #999;
+			padding: 18px 22px;
+		}
+
+		.paper-panel::before {
+			display: none;
+		}
+
+		.block-checkable.checked {
+			opacity: 1;
+			text-decoration: none;
 		}
 	}
 </style>

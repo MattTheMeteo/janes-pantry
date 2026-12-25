@@ -1,27 +1,32 @@
 import { error, fail, redirect } from '@sveltejs/kit';
 import {
 	addRecipeComment,
+	getAccessUserName,
 	getEnv,
 	getRecipe,
 	listRecipeComments,
-	listRecipeEdits
+	listRecipeEdits,
+	listSiblingPages
 } from '#lib/server/db';
 import type { Actions, PageServerLoad } from './$types';
 
-export const load: PageServerLoad = async ({ params, url }) => {
+export const load: PageServerLoad = async ({ params, url, request }) => {
 	const env = getEnv();
 	const recipe = await getRecipe(env, params.id);
 	if (!recipe) {
 		error(404, 'Recipe not found');
 	}
-	const [edits, comments] = await Promise.all([
+	const [edits, comments, siblings] = await Promise.all([
 		listRecipeEdits(env, recipe.id),
-		listRecipeComments(env, recipe.id)
+		listRecipeComments(env, recipe.id),
+		listSiblingPages(env, recipe.original_key)
 	]);
 	return {
 		recipe,
 		edits,
 		comments,
+		siblings,
+		defaultUserName: getAccessUserName(request),
 		saved: url.searchParams.get('saved') === '1',
 		commented: url.searchParams.get('commented') === '1'
 	};

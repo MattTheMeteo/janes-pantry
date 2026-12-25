@@ -1,13 +1,14 @@
 [project]
 name = "janes-pantry"
 version = "0.1.0"
-description = "Add your description here"
+description = "Local OCR and Cloudflare family recipe box backend for Jane's Pantry"
 readme = "README.md"
 authors = [
     { name = "Matt Livingston", email = "mwl5399@gmail.com" }
 ]
 requires-python = ">=3.13"
 dependencies = [
+    "httpx>=0.28.0",
     "numpy>=2.3.5",
     "paddleocr[all]>=3.8.0",
     "paddlepaddle-gpu==3.4.0",

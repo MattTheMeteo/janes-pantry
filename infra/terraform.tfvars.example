@@ -1,2 +1,10 @@
 # Copy to terraform.tfvars (ignored by git) or export TF_VAR_account_id.
 account_id = "your-cloudflare-account-id"
+
+# Optional: set site_domain and family_emails to manage Cloudflare Access +
+# the OCR worker Service Token with OpenTofu.
+# site_domain = "pantry.example.com"
+# family_emails = [
+#   "you@example.com",
+#   "family@example.com",
+# ]

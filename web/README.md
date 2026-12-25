@@ -68,13 +68,22 @@ After authenticating with Cloudflare and provisioning those resources:
 
 ```bash
 npm run build
+npm run db:migrate:remote
 cf deploy
 ```
 
-Set `WORKER_TOKEN` as a Worker secret, apply `migrations/0001_init.sql` to the production
-D1 database, and protect the site with Cloudflare Access (restrict it to family emails).
+Set `WORKER_TOKEN` as a Worker secret, and protect the site with Cloudflare Access
+(see [`infra/README.md`](../infra/README.md) to manage the Access application, family email
+allowlist, and worker Service Token in OpenTofu).
 
-For production worker runs on the machine running the local AI model:
+For periodic backups of the production D1 database:
+
+```bash
+npm run db:export:remote
+```
+
+For production worker runs on the machine running the local AI model (include
+`CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` when Cloudflare Access is enabled):
 
 ```bash
 uv run janes-pantry-worker \

@@ -4,6 +4,10 @@ OpenTofu manages the durable Cloudflare resources for Jane's Pantry:
 
 - `cloudflare_d1_database.pantry` → D1 database `janes-pantry-db`
 - `cloudflare_r2_bucket.uploads` → R2 bucket `janes-pantry-uploads`
+- Optional Cloudflare Access (`access.tf`, enabled when `site_domain` is set):
+  - `cloudflare_zero_trust_access_application.pantry`
+  - `cloudflare_zero_trust_access_policy.family` (family email allowlist)
+  - `cloudflare_zero_trust_access_service_token.ocr_worker` + `non_identity` policy so `janes-pantry-worker` can authenticate cleanly past Cloudflare Access
 
 Worker code/bindings still deploy through `web/cloudflare.config.ts` and `cf deploy`.
 

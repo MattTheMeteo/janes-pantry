@@ -1,8 +1,12 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { enhance } from '$app/forms';
+	import { filterVisibleBlocks } from '#lib/recipes';
 	import type { PageProps } from './$types';
 
+	const NAME_STORAGE_KEY = 'janes_pantry_family_name';
+
 	interface EditableBlock {
+		id: number;
 		label: string;
 		order: number | null;
 		box: number[];
@@ -12,91 +16,82 @@
 	let { data, form }: PageProps = $props();
 	let recipe = $derived(data.recipe);
 
-	function toEditable(block: {
-		label: string;
-		block_order: number | null;
-		bbox_json: string;
-		text: string;
-	}): EditableBlock {
-		let box: number[] = [];
-		try {
-			const parsed = JSON.parse(block.bbox_json);
-			if (Array.isArray(parsed)) box = parsed as number[];
-		} catch {
-			box = [];
-		}
-		return {
-			label: block.label,
-			order: block.block_order,
-			box,
-			text: block.text
-		};
+	let nextBlockId = 1;
+
+	function toEditableBlocks(source: typeof recipe): EditableBlock[] {
+		return filterVisibleBlocks(source.blocks, source.title).map((block) => {
+			let box: number[] = [];
+			try {
+				const parsed = JSON.parse(block.bbox_json);
+				if (Array.isArray(parsed)) box = parsed as number[];
+			} catch {
+				box = [];
+			}
+			return {
+				id: nextBlockId++,
+				label: block.label,
+				order: block.block_order,
+				box,
+				text: block.text
+			};
+		});
 	}
 
-	function editableBlocks(source: typeof recipe): EditableBlock[] {
-		const blocks = source.blocks
-			.map(toEditable)
-			.filter((block) => block.text.trim().length > 0);
-		const titleIndex = blocks.findIndex(
-			(block) => block.text.trim().toLowerCase() === source.title.trim().toLowerCase()
-		);
-		return blocks.filter(
-			(block, index) =>
-				index !== titleIndex &&
-				!['header', 'footer', 'number', 'header_image', 'footer_image'].includes(block.label)
-		);
-	}
-
-	let activeRecipeId = untrack(() => recipe.id);
-	let title = $state(untrack(() => recipe.title));
-	let author = $state(untrack(() => recipe.author));
+	let title = $state('');
+	let author = $state('');
 	let editorName = $state('');
-	let blocks = $state<EditableBlock[]>(untrack(() => editableBlocks(recipe)));
+	let blocks = $state<EditableBlock[]>([]);
+	let saving = $state(false);
+	let activeBox = $state<number[] | null>(null);
+	let imgNaturalWidth = $state(0);
+	let imgNaturalHeight = $state(0);
 
 	$effect(() => {
-		const id = recipe.id;
-		const failure = form as
-			| {
-					error?: string;
-					title?: string;
-					author?: string;
-					editorName?: string;
-					blocks?: EditableBlock[];
-			  }
-			| null
-			| undefined;
+		title = recipe.title;
+		author = recipe.author;
+		blocks = toEditableBlocks(recipe);
+		activeBox = null;
+	});
 
-		if (id !== activeRecipeId) {
-			activeRecipeId = id;
-			untrack(() => {
-				title = recipe.title;
-				author = recipe.author;
-				editorName = '';
-				blocks = editableBlocks(recipe);
-			});
-			return;
-		}
-
-		if (failure && Array.isArray(failure.blocks)) {
-			const failedTitle = failure.title;
-			const failedAuthor = failure.author;
-			const failedEditorName = failure.editorName;
-			const failedBlocks = failure.blocks;
-			untrack(() => {
-				title = failedTitle ?? title;
-				author = failedAuthor ?? author;
-				editorName = failedEditorName ?? editorName;
-				blocks = failedBlocks.map((block) => ({ ...block }));
-			});
+	$effect(() => {
+		try {
+			const saved = localStorage.getItem(NAME_STORAGE_KEY);
+			if (!editorName) {
+				editorName = saved || data.defaultUserName || '';
+			}
+		} catch {
+			if (!editorName && data.defaultUserName) {
+				editorName = data.defaultUserName;
+			}
 		}
 	});
 
-	function addBlock() {
-		blocks = [...blocks, { label: 'text', order: null, box: [], text: '' }];
+	let highlightStyle = $derived.by(() => {
+		if (!activeBox || activeBox.length < 4 || !imgNaturalWidth || !imgNaturalHeight) {
+			return null;
+		}
+		const [x1, y1, x2, y2] = activeBox;
+		if (x2 <= x1 || y2 <= y1) return null;
+		return {
+			left: `${(x1 / imgNaturalWidth) * 100}%`,
+			top: `${(y1 / imgNaturalHeight) * 100}%`,
+			width: `${((x2 - x1) / imgNaturalWidth) * 100}%`,
+			height: `${((y2 - y1) / imgNaturalHeight) * 100}%`
+		};
+	});
+
+	function onImageLoad(event: Event) {
+		const img = event.currentTarget as HTMLImageElement;
+		imgNaturalWidth = img.naturalWidth;
+		imgNaturalHeight = img.naturalHeight;
 	}
 
-	function removeBlock(index: number) {
-		blocks = blocks.filter((_, current) => current !== index);
+	function addBlock() {
+		blocks = [...blocks, { id: nextBlockId++, label: 'text', order: null, box: [], text: '' }];
+	}
+
+	function removeBlock(id: number) {
+		blocks = blocks.filter((block) => block.id !== id);
 	}
 
 	function rowsFor(text: string): number {
@@ -124,18 +119,51 @@
 
 	<div class="edit-heading">
 		<h1>Proofread this recipe</h1>
-		<p>Compare the text with the card, fix anything the reader misread, and sign your edit.</p>
+		<p>
+			Compare the text with the card, fix anything the reader misread, and sign your edit.
+			Focusing a block highlights its region on the card.
+		</p>
 	</div>
 
 	<div class="edit-layout">
 		<aside class="image-panel">
-			<img
-				src={recipe.has_original ? `/api/recipes/${recipe.id}/image` : '/sample-card.jpg'}
-				alt={`Original recipe card for ${recipe.title}`}
-			/>
+			<div class="image-stage">
+				<img
+					src={recipe.has_original ? `/api/recipes/${recipe.id}/image` : '/sample-card.jpg'}
+					alt={`Original recipe card for ${recipe.title}`}
+					onload={onImageLoad}
+				/>
+				{#if highlightStyle}
+					<div
+						class="bbox-highlight"
+						aria-hidden="true"
+						style:left={highlightStyle.left}
+						style:top={highlightStyle.top}
+						style:width={highlightStyle.width}
+						style:height={highlightStyle.height}
+					></div>
+				{/if}
+			</div>
 		</aside>
 
-		<form class="editor" method="POST">
+		<form
+			class="editor"
+			method="POST"
+			{@attach enhance(() => {
+				saving = true;
+				try {
+					if (editorName.trim()) {
+						localStorage.setItem(NAME_STORAGE_KEY, editorName.trim());
+					}
+				} catch {
+					// Ignore storage errors.
+				}
+				return async ({ update }) => {
+					saving = false;
+					await update({ reset: false });
+				};
+			})}
+		>
 			{#if form?.error}
 				<div class="notice" role="alert">{form.error}</div>
 			{/if}
@@ -166,7 +194,7 @@
 			</div>
 
 			<div class="blocks">
-				{#each blocks as block, index (`${block.label}-${block.order}-${index}`)}
+				{#each blocks as block, index (block.id)}
 					<div class="block-editor">
 						<div class="block-top">
 							<span class="block-label">{labelName(block.label)}</span>
@@ -175,7 +203,7 @@
 								type="button"
 								title="Remove block"
 								aria-label={`Remove block ${index + 1}`}
-								onclick={() => removeBlock(index)}
+								onclick={() => removeBlock(block.id)}
 							>
 								Remove
 							</button>
@@ -183,7 +211,13 @@
 						<input type="hidden" name="label" value={block.label} />
 						<input type="hidden" name="order" value={block.order ?? ''} />
 						<input type="hidden" name="box" value={JSON.stringify(block.box)} />
-						<textarea name="text" bind:value={block.text} rows={rowsFor(block.text)}></textarea>
+						<textarea
+							name="text"
+							bind:value={block.text}
+							rows={rowsFor(block.text)}
+							onfocus={() => (activeBox = block.box.length >= 4 ? block.box : null)}
+							onblur={() => (activeBox = null)}
+						></textarea>
 					</div>
 				{/each}
 			</div>
@@ -203,7 +237,9 @@
 
 			<div class="editor-foot">
 				<a class="btn secondary" href={`/recipes/${recipe.id}`}>Cancel</a>
-				<button class="btn" type="submit">Save changes</button>
+				<button class="btn" type="submit" disabled={saving}>
+					{saving ? 'Saving…' : 'Save changes'}
+				</button>
 			</div>
 		</form>
 	</div>
@@ -268,13 +304,30 @@
 		border-radius: 3px;
 	}
 
-	.image-panel img {
+	.image-stage {
+		position: relative;
+		width: fit-content;
+		max-width: 100%;
+		margin: 0 auto;
+	}
+
+	.image-stage img {
 		display: block;
-		width: 100%;
+		max-width: 100%;
 		max-height: 68vh;
-		object-fit: contain;
+		width: auto;
+		height: auto;
 		background: var(--lilac-soft);
 		border: 1px solid rgba(68, 42, 98, 0.12);
+	}
+
+	.bbox-highlight {
+		position: absolute;
+		border: 2.5px solid var(--violet);
+		background: rgba(132, 91, 184, 0.18);
+		border-radius: 2px;
+		pointer-events: none;
+		box-shadow: 0 0 0 2px rgba(255, 251, 254, 0.75);
 	}
 
 	.editor {
@@ -348,13 +401,6 @@
 	.signature-field input:focus,
 	.block-editor textarea:focus {
 		border-color: var(--violet);
-	}
-
-	.title-field input:focus-visible,
-	.signature-field input:focus-visible,
-	.block-editor textarea:focus-visible {
-		outline: 3px solid var(--violet-bright);
-		outline-offset: 2px;
 	}
 
 	.blocks-head {

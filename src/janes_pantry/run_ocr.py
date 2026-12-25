@@ -9,43 +9,47 @@ Usage:
     uv run janes-pantry path/to/card.jpg --no-save
 """
 
-from __future__ import annotations
-
 import argparse
 import json
+import sqlite3
+import tempfile
 import time
+from contextlib import ExitStack
 from pathlib import Path
-
-from paddleocr import PaddleOCRVL
+from typing import Any
 
 from . import (
-    IMAGE_SUFFIXES,
     SQLITE_FILENAME,
+    OcrBlock,
     PreparedPage,
-    _avoid_redundant_device_copy,
-    _get_generation_model,
-    _install_truncation_monitor,
-    _positive_int,
-    _unique_output_prefixes,
     collect_images,
     configure_logging,
-    initialize_ocr_database,
     logger,
     make_log_path,
     normalize_ocr_text,
+    open_ocr_database,
     open_prepared_pages,
-    save_ocr_result,
+    positive_int,
+    save_ocr_result_to_conn,
+    unique_output_prefixes,
     validate_max_new_tokens,
 )
+from .paddle_patches import (
+    avoid_redundant_device_copy,
+    get_generation_model,
+    install_truncation_monitor,
+)
 
-_DEFAULT_MAX_NEW_TOKENS = 4096
+DEFAULT_MAX_NEW_TOKENS = 4096
 
 
-def build_ocr(device: str = "gpu:0") -> PaddleOCRVL:
+def build_ocr(device: str = "gpu:0") -> Any:
     """Build the PaddleOCR-VL pipeline (layout detection + VLM recognition)."""
+    from paddleocr import PaddleOCRVL
+
     logger.info("Initializing PaddleOCR-VL pipeline (device=%s)", device)
-    _avoid_redundant_device_copy()
-    _install_truncation_monitor()
+    avoid_redundant_device_copy()
+    install_truncation_monitor()
     ocr = PaddleOCRVL(
         device=device,
         use_queues=False,
@@ -58,30 +62,46 @@ def build_ocr(device: str = "gpu:0") -> PaddleOCRVL:
     return ocr
 
 
-def _validate_input_path(image_path: Path) -> None:
-    if not image_path.is_file():
-        raise FileNotFoundError(f"Input file not found: {image_path}")
-    if image_path.suffix.lower() not in IMAGE_SUFFIXES:
-        raise ValueError(
-            f"Unsupported input type {image_path.suffix!r} for {image_path}; "
-            f"expected one of {sorted(IMAGE_SUFFIXES)}"
-        )
-
-
 def _page_label(page: PreparedPage) -> str:
     if page.page_count > 1:
         return f"{page.source_path} (page {page.page_number}/{page.page_count})"
     return str(page.source_path)
 
 
-def _ocr_prepared_page(
+def _extract_markdown(res: Any) -> str:
+    """Return normalized Markdown from a PaddleOCR-VL result without extra I/O."""
+    attr = getattr(res, "markdown", None)
+    if isinstance(attr, str):
+        return normalize_ocr_text(attr)
+    if isinstance(attr, dict):
+        text = attr.get("markdown_texts")
+        if isinstance(text, str):
+            return normalize_ocr_text(text)
+
+    save_fn = getattr(res, "save_to_markdown", None)
+    if callable(save_fn):
+        with tempfile.TemporaryDirectory(prefix="janes-pantry-md-") as temp_dir:
+            md_path = Path(temp_dir) / "page.md"
+            save_fn(str(md_path))
+            if md_path.exists():
+                return normalize_ocr_text(md_path.read_text(encoding="utf-8"))
+    return ""
+
+
+def extract_page_ocr(
     page: PreparedPage,
-    ocr: PaddleOCRVL,
-    output_dir: Path | None = None,
-    max_new_tokens: int = _DEFAULT_MAX_NEW_TOKENS,
-) -> list[dict[str, object]]:
+    ocr: Any,
+    *,
+    max_new_tokens: int = DEFAULT_MAX_NEW_TOKENS,
+) -> tuple[list[OcrBlock], str, Any]:
+    """Run OCR on one prepared page and return ``(blocks, markdown, raw_result)``.
+
+    Does not write any files or touch SQLite, making it safe and fast for
+    the cloud worker and remote seeder as well as the local CLI.
+    """
+    max_new_tokens = validate_max_new_tokens(max_new_tokens)
     label = _page_label(page)
-    model = _get_generation_model(ocr)
+    model = get_generation_model(ocr)
     if model is not None:
         setattr(model, "_janes_pantry_truncated", False)  # noqa: B010
 
@@ -107,100 +127,74 @@ def _ocr_prepared_page(
 
     raw = res.json
     data = raw.get("res", raw) if isinstance(raw, dict) else raw
-    blocks = data.get("parsing_res_list", []) if isinstance(data, dict) else []
+    raw_blocks = data.get("parsing_res_list", []) if isinstance(data, dict) else []
 
-    lines: list[dict[str, object]] = []
-    for block in blocks:
+    blocks: list[OcrBlock] = []
+    for block in raw_blocks:
         content = block.get("block_content")
         if content is None or not str(content).strip():
             continue
         bbox = block.get("block_bbox") or []
-        lines.append(
-            {
-                "text": normalize_ocr_text(str(content).strip()),
-                "label": str(block.get("block_label") or ""),
-                "order": block.get("block_order"),
-                "box": [int(value) for value in bbox],
-            }
-        )
-
-    if output_dir is not None:
-        output_dir.mkdir(parents=True, exist_ok=True)
-        prefix = page.output_prefix
-        # Normalized text-block JSON (similar to the old _ocr.json output).
-        json_path = output_dir / f"{prefix}_ocr.json"
-        json_path.write_text(
-            json.dumps(
-                {
-                    "image": str(page.source_path),
-                    "page": page.page_number,
-                    "page_count": page.page_count,
-                    "lines": lines,
-                },
-                ensure_ascii=False,
-                indent=2,
+        blocks.append(
+            OcrBlock(
+                text=normalize_ocr_text(str(content).strip()),
+                label=str(block.get("block_label") or ""),
+                order=block.get("block_order"),
+                box=tuple(int(value) for value in bbox),
             )
-            + "\n",
-            encoding="utf-8",
         )
-        # Full PaddleOCR-VL result (<prefix>_res.json) and Markdown (<prefix>.md).
-        res.save_to_json(str(output_dir / f"{prefix}_res.json"))
-        markdown_path = output_dir / f"{prefix}.md"
-        res.save_to_markdown(str(markdown_path))
-        raw_markdown = markdown_path.read_text(encoding="utf-8")
-        markdown = normalize_ocr_text(raw_markdown)
-        if markdown != raw_markdown:
-            markdown_path.write_text(markdown, encoding="utf-8")
-        save_ocr_result(
-            output_dir / SQLITE_FILENAME,
-            input_path=str(page.source_path),
-            page_number=page.page_number,
-            page_count=page.page_count,
-            output_prefix=prefix,
-            lines=lines,
-            markdown=markdown,
-        )
-        logger.info("Saved results for %s to %s", label, output_dir)
 
+    markdown = _extract_markdown(res)
     logger.info(
         "Finished OCR for %s: %d text block(s) in %.2fs",
         label,
-        len(lines),
+        len(blocks),
         time.perf_counter() - started,
     )
-    return lines
+    return blocks, markdown, res
 
 
-def ocr_image(
-    image_path: Path,
-    ocr: PaddleOCRVL,
-    output_dir: Path | None = None,
-    max_new_tokens: int = _DEFAULT_MAX_NEW_TOKENS,
-    output_prefix: str | None = None,
-) -> list[dict[str, object]]:
-    """Run OCR on one image/HEIC/PDF and return text blocks.
+def save_page_artifacts(
+    page: PreparedPage,
+    res: Any,
+    blocks: list[OcrBlock],
+    markdown: str,
+    output_dir: Path,
+    conn: sqlite3.Connection,
+) -> None:
+    """Write JSON, Markdown, and SQLite artifacts for a single OCR'd page."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    prefix = page.output_prefix
+    lines = [block.to_dict() for block in blocks]
 
-    Multi-page PDFs are processed page by page and their lines are returned
-    concatenated in page order.
-    """
-    max_new_tokens = validate_max_new_tokens(max_new_tokens)
-    _validate_input_path(image_path)
-    base_prefix = output_prefix or image_path.stem
+    json_path = output_dir / f"{prefix}_ocr.json"
+    json_path.write_text(
+        json.dumps(
+            {
+                "image": str(page.source_path),
+                "page": page.page_number,
+                "page_count": page.page_count,
+                "lines": lines,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    res.save_to_json(str(output_dir / f"{prefix}_res.json"))
+    (output_dir / f"{prefix}.md").write_text(markdown, encoding="utf-8")
 
-    all_lines: list[dict[str, object]] = []
-    with open_prepared_pages(image_path, base_prefix) as pages:
-        for page in pages:
-            lines = _ocr_prepared_page(
-                page,
-                ocr,
-                output_dir=output_dir,
-                max_new_tokens=max_new_tokens,
-            )
-            if page.page_count > 1:
-                for line in lines:
-                    line["page"] = page.page_number
-            all_lines.extend(lines)
-    return all_lines
+    save_ocr_result_to_conn(
+        conn,
+        input_path=str(page.source_path),
+        page_number=page.page_number,
+        page_count=page.page_count,
+        output_prefix=prefix,
+        lines=blocks,
+        markdown=markdown,
+    )
+    logger.info("Saved results for %s to %s", _page_label(page), output_dir)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -215,7 +209,7 @@ def _build_parser() -> argparse.ArgumentParser:
         nargs="*",
         type=Path,
         metavar="IMAGE",
-        help=("Input files or directories to OCR recursively (default: sample.jpg)"),
+        help="Input files or directories to OCR recursively (default: sample.jpg)",
     )
     parser.add_argument(
         "-o",
@@ -234,11 +228,11 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--max-new-tokens",
-        type=_positive_int,
-        default=_DEFAULT_MAX_NEW_TOKENS,
+        type=positive_int,
+        default=DEFAULT_MAX_NEW_TOKENS,
         help=(
             "Maximum generated tokens per VLM call; must be positive "
-            f"(default: {_DEFAULT_MAX_NEW_TOKENS}). OCR fails instead of "
+            f"(default: {DEFAULT_MAX_NEW_TOKENS}). OCR fails instead of "
             "saving output if any block hits this limit."
         ),
     )
@@ -254,11 +248,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return _build_parser().parse_args(argv)
 
 
-def _print_result(image_ref: Path | str, lines: list[dict[str, object]]) -> None:
-    print(f"\n{len(lines)} text block(s) from {image_ref}:")
-    for index, line in enumerate(lines, start=1):
-        label = line["label"] or "text"
-        print(f"{index:2d}. [{label}] {line['text']}")
+def _print_result(image_ref: Path | str, blocks: list[OcrBlock]) -> None:
+    print(f"\n{len(blocks)} text block(s) from {image_ref}:")
+    for index, block in enumerate(blocks, start=1):
+        label = block.label or "text"
+        print(f"{index:2d}. [{label}] {block.text}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -288,77 +282,82 @@ def main(argv: list[str] | None = None) -> int:
         logger.error("Input validation failed: %s", exc)
         return 2
 
-    db_path = None
-    if output_dir is not None:
-        db_path = output_dir / SQLITE_FILENAME
-        try:
-            initialize_ocr_database(db_path)
-        except Exception as exc:  # noqa: BLE001 - report CLI startup failures
-            logger.exception(
-                "Failed to initialize SQLite database %s: %s", db_path, exc
-            )
-            return 1
-        logger.info("Storing OCR results in %s", db_path)
-
-    prefixes = _unique_output_prefixes(images)
+    prefixes = unique_output_prefixes(images)
     page_failures = 0
     page_successes = 0
-    logger.info(
-        "Starting OCR run: %d input(s), device=%s, max_new_tokens=%d, "
-        "output_dir=%s, sqlite=%s",
-        len(images),
-        args.device,
-        args.max_new_tokens,
-        output_dir or "disabled",
-        db_path or "disabled",
-    )
+    db_path = output_dir / SQLITE_FILENAME if output_dir is not None else None
 
-    try:
-        ocr = build_ocr(device=args.device)
-    except Exception as exc:  # noqa: BLE001 - report CLI startup failures
-        logger.exception("Failed to initialize OCR pipeline: %s", exc)
-        return 1
-
-    try:
-        for index, (image_path, prefix) in enumerate(
-            zip(images, prefixes, strict=True), start=1
-        ):
-            logger.info("Processing image %d/%d: %s", index, len(images), image_path)
+    with ExitStack() as stack:
+        conn: sqlite3.Connection | None = None
+        if db_path is not None:
             try:
-                with open_prepared_pages(image_path, prefix) as pages:
-                    for page in pages:
-                        label = _page_label(page)
-                        if page.page_count > 1:
-                            logger.info(
-                                "Processing page %d/%d of %s",
-                                page.page_number,
-                                page.page_count,
-                                image_path,
-                            )
-                        try:
-                            lines = _ocr_prepared_page(
-                                page,
-                                ocr,
-                                output_dir=output_dir,
-                                max_new_tokens=args.max_new_tokens,
-                            )
-                        except Exception as exc:  # noqa: BLE001 - keep processing pages
-                            page_failures += 1
-                            logger.exception("Page failed (%s): %s", label, exc)
-                            continue
-                        page_successes += 1
-                        _print_result(label, lines)
-            except Exception as exc:  # noqa: BLE001 - keep processing large batches
-                page_failures += 1
+                conn = stack.enter_context(open_ocr_database(db_path))
+            except Exception as exc:  # noqa: BLE001 - report CLI startup failures
                 logger.exception(
-                    "Image failed (%d/%d): %s: %s",
-                    index,
-                    len(images),
-                    image_path,
-                    exc,
+                    "Failed to initialize SQLite database %s: %s", db_path, exc
                 )
-    finally:
-        ocr.close()
+                return 1
+            logger.info("Storing OCR results in %s", db_path)
+
+        logger.info(
+            "Starting OCR run: %d input(s), device=%s, max_new_tokens=%d, "
+            "output_dir=%s, sqlite=%s",
+            len(images),
+            args.device,
+            args.max_new_tokens,
+            output_dir or "disabled",
+            db_path or "disabled",
+        )
+
+        try:
+            ocr = build_ocr(device=args.device)
+        except Exception as exc:  # noqa: BLE001 - report CLI startup failures
+            logger.exception("Failed to initialize OCR pipeline: %s", exc)
+            return 1
+
+        try:
+            for index, (image_path, prefix) in enumerate(
+                zip(images, prefixes, strict=True), start=1
+            ):
+                logger.info("Processing image %d/%d: %s", index, len(images), image_path)
+                try:
+                    with open_prepared_pages(image_path, prefix) as pages:
+                        for page in pages:
+                            label = _page_label(page)
+                            if page.page_count > 1:
+                                logger.info(
+                                    "Processing page %d/%d of %s",
+                                    page.page_number,
+                                    page.page_count,
+                                    image_path,
+                                )
+                            try:
+                                blocks, markdown, res = extract_page_ocr(
+                                    page,
+                                    ocr,
+                                    max_new_tokens=args.max_new_tokens,
+                                )
+                                if output_dir is not None and conn is not None:
+                                    save_page_artifacts(
+                                        page, res, blocks, markdown, output_dir, conn
+                                    )
+                            except Exception as exc:  # noqa: BLE001 - keep processing pages
+                                page_failures += 1
+                                logger.exception("Page failed (%s): %s", label, exc)
+                                continue
+                            page_successes += 1
+                            _print_result(label, blocks)
+                except Exception as exc:  # noqa: BLE001 - keep processing large batches
+                    page_failures += 1
+                    logger.exception(
+                        "Image failed (%d/%d): %s: %s",
+                        index,
+                        len(images),
+                        image_path,
+                        exc,
+                    )
+        finally:
+            ocr.close()
 
     if output_dir is not None and page_successes:
         print(f"\nSaved JSON, Markdown, and SQLite to {output_dir}/")
