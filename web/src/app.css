@@ -1,7 +1,7 @@
 @font-face {
-	font-family: 'Kalnia';
-	src: url('/fonts/kalnia-latin.woff2') format('woff2');
-	font-weight: 400 600;
+	font-family: 'Source Serif 4';
+	src: url('/fonts/source-serif-4-latin.woff2') format('woff2');
+	font-weight: 400 700;
 	font-style: normal;
 	font-display: swap;
 }
@@ -38,7 +38,7 @@
 	--red-soft: #f8e5ea;
 	--green: #3e6b4f;
 	--green-soft: #e2f0e6;
-	--display: 'Kalnia', 'Iowan Old Style', Georgia, serif;
+	--display: 'Source Serif 4', 'Iowan Old Style', Georgia, serif;
 }
 
 * {
