@@ -49,12 +49,20 @@
 
 	let activeRecipeId = untrack(() => recipe.id);
 	let title = $state(untrack(() => recipe.title));
+	let author = $state(untrack(() => recipe.author));
+	let editorName = $state('');
 	let blocks = $state<EditableBlock[]>(untrack(() => editableBlocks(recipe)));
 
 	$effect(() => {
 		const id = recipe.id;
 		const failure = form as
-			| { error?: string; title?: string; blocks?: EditableBlock[] }
+			| {
+					error?: string;
+					title?: string;
+					author?: string;
+					editorName?: string;
+					blocks?: EditableBlock[];
+			  }
 			| null
 			| undefined;
 
@@ -62,6 +70,8 @@
 			activeRecipeId = id;
 			untrack(() => {
 				title = recipe.title;
+				author = recipe.author;
+				editorName = '';
 				blocks = editableBlocks(recipe);
 			});
 			return;
@@ -69,9 +79,13 @@
 
 		if (failure && Array.isArray(failure.blocks)) {
 			const failedTitle = failure.title;
+			const failedAuthor = failure.author;
+			const failedEditorName = failure.editorName;
 			const failedBlocks = failure.blocks;
 			untrack(() => {
 				title = failedTitle ?? title;
+				author = failedAuthor ?? author;
+				editorName = failedEditorName ?? editorName;
 				blocks = failedBlocks.map((block) => ({ ...block }));
 			});
 		}
@@ -110,7 +124,7 @@
 
 	<div class="edit-heading">
 		<h1>Proofread this recipe</h1>
-		<p>Compare the text with the card and fix anything the reader misread.</p>
+		<p>Compare the text with the card, fix anything the reader misread, and sign your edit.</p>
 	</div>
 
 	<div class="edit-layout">
@@ -126,10 +140,22 @@
 				<div class="notice" role="alert">{form.error}</div>
 			{/if}
 
-			<label class="title-field">
-				<span>Recipe title</span>
-				<input name="title" bind:value={title} required />
-			</label>
+			<div class="meta-fields">
+				<label class="title-field">
+					<span>Recipe title</span>
+					<input name="title" bind:value={title} required maxlength="160" />
+				</label>
+				<label class="title-field">
+					<span>Recipe author</span>
+					<input
+						name="author"
+						bind:value={author}
+						required
+						maxlength="120"
+						placeholder="e.g. Jane Moore"
+					/>
+				</label>
+			</div>
 
 			<div class="blocks-head">
 				<div>
@@ -161,6 +187,19 @@
 					</div>
 				{/each}
 			</div>
+
+			<label class="signature-field">
+				<span>Sign this edit</span>
+				<input
+					name="editorName"
+					bind:value={editorName}
+					required
+					maxlength="80"
+					autocomplete="name"
+					placeholder="Enter your name"
+				/>
+				<small>Your name and today's date are saved with this edit.</small>
+			</label>
 
 			<div class="editor-foot">
 				<a class="btn secondary" href={`/recipes/${recipe.id}`}>Cancel</a>
@@ -248,15 +287,23 @@
 		border-radius: 3px;
 	}
 
+	.meta-fields {
+		display: grid;
+		grid-template-columns: minmax(0, 1.35fr) minmax(180px, 0.65fr);
+		gap: 14px;
+	}
+
 	.title-field {
 		display: grid;
 		gap: 7px;
+		min-width: 0;
 		font-size: 12px;
 		font-weight: 700;
 		color: var(--muted);
 	}
 
 	.title-field input {
+		min-width: 0;
 		font-family: var(--display);
 		font-size: 24px;
 		font-weight: 500;
@@ -267,12 +314,44 @@
 		padding: 10px 12px;
 	}
 
+	.signature-field {
+		display: grid;
+		gap: 6px;
+		padding: 13px 14px;
+		background: #f8f1ff;
+		border: 1px solid rgba(110, 72, 161, 0.2);
+		border-left: 4px solid var(--violet);
+		border-radius: 3px;
+		font-size: 12px;
+		font-weight: 700;
+		color: var(--muted);
+	}
+
+	.signature-field input {
+		font-family: 'Karla', ui-sans-serif, system-ui, sans-serif;
+		font-size: 16px;
+		font-weight: 400;
+		color: var(--ink);
+		background: var(--card);
+		border: 1px solid rgba(110, 72, 161, 0.28);
+		border-radius: 3px;
+		padding: 9px 10px;
+	}
+
+	.signature-field small {
+		font-size: 12px;
+		font-weight: 400;
+		color: var(--muted);
+	}
+
 	.title-field input:focus,
+	.signature-field input:focus,
 	.block-editor textarea:focus {
 		border-color: var(--violet);
 	}
 
 	.title-field input:focus-visible,
+	.signature-field input:focus-visible,
 	.block-editor textarea:focus-visible {
 		outline: 3px solid var(--violet-bright);
 		outline-offset: 2px;
@@ -376,6 +455,12 @@
 
 		.editor {
 			padding: 20px 16px 22px;
+		}
+	}
+
+	@media (max-width: 600px) {
+		.meta-fields {
+			grid-template-columns: 1fr;
 		}
 	}
 </style>

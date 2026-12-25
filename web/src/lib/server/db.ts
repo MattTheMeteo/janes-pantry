@@ -18,6 +18,7 @@ export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 export interface RecipeSummary {
 	id: string;
 	title: string;
+	author: string;
 	source_filename: string;
 	preview: string;
 	created_at: string;
@@ -50,7 +51,22 @@ export interface RecipeEditBlock {
 
 export interface RecipeEditInput {
 	title: string;
+	author: string;
+	editorName: string;
 	blocks: RecipeEditBlock[];
+}
+
+export interface RecipeEditSignature {
+	id: string;
+	editor_name: string;
+	edited_at: string;
+}
+
+export interface RecipeComment {
+	id: string;
+	author: string;
+	body: string;
+	created_at: string;
 }
 
 export interface UploadJobRecord {
@@ -112,7 +128,7 @@ export async function listRecipes(
 	env: Env
 ): Promise<RecipeSummary[]> {
 	const { results } = await env.DB.prepare(
-		`SELECT id, title, source_filename, preview, created_at,
+		`SELECT id, title, author, source_filename, preview, created_at,
 			CASE WHEN original_key != '' THEN 1 ELSE 0 END AS has_original
 		 FROM recipes
 		 ORDER BY created_at DESC`
@@ -138,7 +154,7 @@ export async function searchRecipes(
 	if (!ftsQuery) return [];
 
 	const { results } = await env.DB.prepare(
-		`SELECT r.id, r.title, r.source_filename, r.preview, r.created_at,
+		`SELECT r.id, r.title, r.author, r.source_filename, r.preview, r.created_at,
 			CASE WHEN r.original_key != '' THEN 1 ELSE 0 END AS has_original,
 			snippet(recipes_fts, 2, '«', '»', '…', 16) AS match_snippet,
 			bm25(recipes_fts, 8.0, 1.0) AS rank
@@ -158,6 +174,7 @@ export async function searchRecipes(
 	return (results ?? []).map((row) => ({
 		id: row.id,
 		title: row.title,
+		author: row.author,
 		source_filename: row.source_filename,
 		preview: row.preview,
 		created_at: row.created_at,
@@ -171,7 +188,7 @@ export async function getRecipe(
 	id: string
 ): Promise<RecipeDetail | null> {
 	const recipe = await env.DB.prepare(
-		`SELECT id, title, source_filename, preview, created_at, original_key,
+		`SELECT id, title, author, source_filename, preview, created_at, original_key,
 			markdown, source_page_number, source_page_count,
 			CASE WHEN original_key != '' THEN 1 ELSE 0 END AS has_original
 		 FROM recipes
@@ -204,6 +221,73 @@ export async function getRecipeOriginalKey(
 		'SELECT original_key FROM recipes WHERE id = ?'
 	).bind(id).first<{ original_key: string }>();
 	return row?.original_key || null;
+}
+
+export async function listRecipeEdits(
+	env: Env,
+	recipeId: string
+): Promise<RecipeEditSignature[]> {
+	const { results } = await env.DB.prepare(
+		`SELECT id, editor_name, edited_at
+		 FROM recipe_edits
+		 WHERE recipe_id = ?
+		 ORDER BY edited_at DESC, id DESC
+		 LIMIT 50`
+	).bind(recipeId).all<RecipeEditSignature>();
+	return results ?? [];
+}
+
+export async function listRecipeComments(
+	env: Env,
+	recipeId: string
+): Promise<RecipeComment[]> {
+	const { results } = await env.DB.prepare(
+		`SELECT id, author, body, created_at
+		 FROM recipe_comments
+		 WHERE recipe_id = ?
+		 ORDER BY created_at ASC, id ASC`
+	).bind(recipeId).all<RecipeComment>();
+	return results ?? [];
+}
+
+export async function addRecipeComment(
+	env: Env,
+	recipeId: string,
+	authorInput: string,
+	bodyInput: string
+): Promise<void> {
+	const author = authorInput.trim();
+	const body = bodyInput.trim();
+	if (!author) {
+		throw new Error('Please enter your name with your comment.');
+	}
+	if (author.length > 80) {
+		throw new Error('Name must be 80 characters or fewer.');
+	}
+	if (!body) {
+		throw new Error('Comment cannot be empty.');
+	}
+	if (body.length > 2000) {
+		throw new Error('Comment must be 2000 characters or fewer.');
+	}
+
+	const existing = await env.DB.prepare('SELECT id FROM recipes WHERE id = ?')
+		.bind(recipeId)
+		.first<{ id: string }>();
+	if (!existing) {
+		throw new Error('Recipe not found.');
+	}
+
+	await env.DB.prepare(
+		`INSERT INTO recipe_comments (id, recipe_id, author, body, created_at)
+		 VALUES (?, ?, ?, ?, ?)`
+	).bind(
+		crypto.randomUUID(),
+		recipeId,
+		author,
+		body,
+		new Date().toISOString()
+	).run();
 }
 
 function buildEditedMarkdown(title: string, blocks: RecipeEditBlock[]): string {
@@ -253,6 +337,20 @@ export async function updateRecipe(
 	if (!title) {
 		throw new Error('Recipe title cannot be empty.');
 	}
+	const author = input.author.trim();
+	if (!author) {
+		throw new Error('Recipe author cannot be empty.');
+	}
+	if (author.length > 120) {
+		throw new Error('Recipe author must be 120 characters or fewer.');
+	}
+	const editorName = input.editorName.trim();
+	if (!editorName) {
+		throw new Error('Please sign this edit with your name.');
+	}
+	if (editorName.length > 80) {
+		throw new Error('Editor name must be 80 characters or fewer.');
+	}
 	const blocks = input.blocks
 		.map((block) => ({
 			...block,
@@ -277,9 +375,13 @@ export async function updateRecipe(
 	const statements = [
 		env.DB.prepare(
 			`UPDATE recipes
-			 SET title = ?, markdown = ?, preview = ?, updated_at = ?
+			 SET title = ?, author = ?, markdown = ?, preview = ?, updated_at = ?
 			 WHERE id = ?`
-		).bind(title, markdown, preview, now, id),
+		).bind(title, author, markdown, preview, now, id),
+		env.DB.prepare(
+			`INSERT INTO recipe_edits (id, recipe_id, editor_name, edited_at)
+			 VALUES (?, ?, ?, ?)`
+		).bind(crypto.randomUUID(), id, editorName, now),
 		env.DB.prepare('DELETE FROM recipe_blocks WHERE recipe_id = ?').bind(id),
 		...blocks.map((block, index) =>
 			env.DB.prepare(

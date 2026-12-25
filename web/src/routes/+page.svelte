@@ -240,6 +240,7 @@
 							<p class="snippet">{previewText(recipe.preview) || 'No preview yet.'}</p>
 						{/if}
 						<div class="recipe-foot">
+							<span class="recipe-author">By {recipe.author}</span>
 							<span class="source-name">{recipe.source_filename}</span>
 						</div>
 					</div>
@@ -717,10 +718,16 @@
 		color: var(--muted);
 	}
 
+	.recipe-author,
 	.source-name {
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+
+	.recipe-author {
+		color: var(--ink-soft);
+		font-weight: 700;
 	}
 
 	@media (max-width: 960px) {

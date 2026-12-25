@@ -2,6 +2,7 @@
 INSERT OR REPLACE INTO recipes (
 	id,
 	title,
+	author,
 	source_filename,
 	original_key,
 	markdown,
@@ -13,6 +14,7 @@ INSERT OR REPLACE INTO recipes (
 ) VALUES (
 	'sample-cornbread',
 	'Grandma''s Cornbread',
+	'Jane Moore',
 	'sample.jpg',
 	'',
 	'# Grandma''s Cornbread

@@ -35,8 +35,8 @@ def test_page_statements_include_recipe_and_blocks() -> None:
 
     assert statements[0]["sql"].startswith("DELETE FROM recipe_blocks")
     assert statements[2]["sql"].startswith("INSERT INTO recipes")
-    assert statements[2]["params"][:3] == ["seed-123", "Soup", "card.jpg"]
-    assert statements[2]["params"][6:8] == [2, 3]
+    assert statements[2]["params"][:4] == ["seed-123", "Soup", "Jane Moore", "card.jpg"]
+    assert statements[2]["params"][7:9] == [2, 3]
     assert statements[3]["sql"].startswith("INSERT INTO recipe_blocks")
     assert statements[3]["params"] == [
         "seed-123",
@@ -46,3 +46,15 @@ def test_page_statements_include_recipe_and_blocks() -> None:
         "[1, 2, 3, 4]",
         "Soup",
     ]
+
+
+def test_page_statements_use_requested_author() -> None:
+    statements = seed_remote._page_statements(
+        recipe_id="seed-456",
+        source_filename="soup.jpg",
+        original_key="originals/seed/def/soup.jpg",
+        page={"title": "Soup", "blocks": []},
+        author="Jane Moore's sister",
+    )
+
+    assert statements[2]["params"][2] == "Jane Moore's sister"

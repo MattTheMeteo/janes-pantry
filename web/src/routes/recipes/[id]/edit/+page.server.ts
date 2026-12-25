@@ -37,6 +37,8 @@ export const actions: Actions = {
 		const env = getEnv();
 		const formData = await request.formData();
 		const title = String(formData.get('title') ?? '');
+		const author = String(formData.get('author') ?? '');
+		const editorName = String(formData.get('editorName') ?? '');
 		const texts = formData.getAll('text').map((value) => String(value));
 		const labels = formData.getAll('label').map((value) => String(value));
 		const orders = formData.getAll('order').map((value) => String(value));
@@ -50,6 +52,8 @@ export const actions: Actions = {
 			return fail(400, {
 				error: 'The edit form was inconsistent. Please try again.',
 				title,
+				author,
+				editorName,
 				blocks: [] as RecipeEditBlock[]
 			});
 		}
@@ -62,11 +66,13 @@ export const actions: Actions = {
 		}));
 
 		try {
-			await updateRecipe(env, params.id, { title, blocks });
+			await updateRecipe(env, params.id, { title, author, editorName, blocks });
 		} catch (err) {
 			return fail(400, {
 				error: err instanceof Error ? err.message : 'Could not save recipe.',
 				title,
+				author,
+				editorName,
 				blocks
 			});
 		}

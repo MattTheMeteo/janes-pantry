@@ -119,6 +119,7 @@ def _page_statements(
     source_filename: str,
     original_key: str,
     page: dict[str, Any],
+    author: str = "Jane Moore",
 ) -> list[dict[str, Any]]:
     now = datetime.now(UTC).isoformat(timespec="seconds")
     statements: list[dict[str, Any]] = [
@@ -133,13 +134,14 @@ def _page_statements(
         {
             "sql": (
                 "INSERT INTO recipes ("
-                "id, title, source_filename, original_key, markdown, preview, "
+                "id, title, author, source_filename, original_key, markdown, preview, "
                 "source_page_number, source_page_count, created_at, updated_at"
-                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
             ),
             "params": [
                 recipe_id,
                 page["title"],
+                author,
                 source_filename,
                 original_key,
                 page.get("markdown", ""),
@@ -203,6 +205,7 @@ def seed_file(
     bucket: str,
     token: str,
     max_new_tokens: int,
+    author: str = "Jane Moore",
 ) -> int:
     data = image_path.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
@@ -236,6 +239,7 @@ def seed_file(
                 source_filename=image_path.name,
                 original_key=object_key,
                 page=page,
+                author=author,
             ),
         )
         logger.info(
@@ -292,6 +296,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=run_ocr._DEFAULT_MAX_NEW_TOKENS,
         help="Maximum generated tokens per VLM call",
     )
+    parser.add_argument(
+        "--author",
+        default="Jane Moore",
+        help="Recipe author to record for seeded recipes (default: Jane Moore)",
+    )
     return parser.parse_args(argv)
 
 
@@ -310,6 +319,11 @@ def main(argv: list[str] | None = None) -> int:
     ]
     if missing:
         logger.error("Missing %s.", ", ".join(missing))
+        return 2
+
+    author = str(args.author).strip()
+    if not author:
+        logger.error("Author cannot be empty.")
         return 2
 
     try:
@@ -343,6 +357,7 @@ def main(argv: list[str] | None = None) -> int:
                     bucket=args.bucket,
                     token=args.token,
                     max_new_tokens=max_new_tokens,
+                    author=author,
                 )
             except Exception as exc:  # noqa: BLE001 - keep seeding remaining files
                 failures += 1
