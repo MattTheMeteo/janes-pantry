@@ -36,10 +36,9 @@
 {#if !data.query}
 <section class="hero">
 	<div class="hero-copy">
-		<h1>Grandma's recipes,<br />kept close.</h1>
+		<h1>Livingston Family Recipes</h1>
 		<p class="lede">
-			The family recipe box, gathered in one place. Add a photo of a card or clipping, and
-			our reader will turn it into text.
+			These are recipes assembled from my grandmother's recipe box.
 		</p>
 		<div class="hero-actions">
 			<a class="btn" href="/upload">Add a recipe</a>
