@@ -92,7 +92,7 @@
 
 			<div class="form-foot">
 				<a class="btn secondary" href="/">Cancel</a>
-				<button class="btn" type="submit">Queue for reading</button>
+				<button class="btn" type="submit">Add to queue</button>
 			</div>
 		</form>
 	</section>

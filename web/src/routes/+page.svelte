@@ -166,7 +166,7 @@
 							<button class="box-clear" type="button" onclick={clearSelection}>Clear</button>
 						{/if}
 						<button class="box-submit" type="submit" disabled={!selectedFile}>
-							Queue for reading
+							Add to queue
 						</button>
 					</div>
 				</div>
