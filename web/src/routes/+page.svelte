@@ -179,7 +179,7 @@
 <section class="recipe-section" aria-label="Recipes">
 	<div class="section-head">
 		<div>
-			<h2>{data.query ? 'Search results' : 'The recipe box'}</h2>
+			<h2>{data.query ? 'Search results' : 'Recipe box'}</h2>
 			<p>
 				{#if data.query}
 					{data.recipes.length}
@@ -206,7 +206,7 @@
 
 	{#if !data.query && data.recipes.length === 0}
 		<div class="empty-state">
-			<h2>The recipe box is empty</h2>
+			<h2>Recipe box is empty</h2>
 			<p>
 				Upload a photo of a recipe card, clipping, or PDF. It will wait in the activity
 				queue until it's read.
