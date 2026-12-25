@@ -44,13 +44,11 @@
 <div class="upload-layout">
 	<section class="upload-intro">
 		<FlowerMark size={42} />
-		<h1>Tuck a recipe<br />into the box.</h1>
+		<h1>Add a recipe<br />to the box.</h1>
 		<p>
 			Choose one recipe card, clipping, or PDF. It will wait in the activity queue and be
-			read the next time the reader is running.
-		</p>
-		<p class="small-print">
-			Photos stay private. Reading uses our local AI model, not an outside service.
+			read the next time the reader is running. Transcription is done by a locally-hosted
+			model and not sent to a third-party.
 		</p>
 	</section>
 
@@ -122,14 +120,7 @@
 		font-size: 17px;
 		line-height: 1.65;
 		color: #4d3a61;
-		max-width: 39ch;
-		margin: 0 0 15px;
-	}
-
-	.upload-intro .small-print {
-		font-size: 13px;
-		color: var(--muted);
-		max-width: 42ch;
+		max-width: 44ch;
 		margin: 0;
 	}
 
