@@ -4,11 +4,8 @@ import type { PageServerLoad } from './$types';
 export const load: PageServerLoad = async ({ url }) => {
 	const env = getEnv();
 	const query = (url.searchParams.get('q') ?? '').trim();
-	const [allRecipes, jobCounts] = await Promise.all([
-		listRecipes(env),
-		getJobCounts(env)
-	]);
-	const recipes = query ? await searchRecipes(env, query) : allRecipes;
+	const recipesPromise = query ? searchRecipes(env, query) : listRecipes(env);
+	const [recipes, jobCounts] = await Promise.all([recipesPromise, getJobCounts(env)]);
 
-	return { recipes, jobCounts, query, featured: allRecipes[0] ?? null };
+	return { recipes, jobCounts, query };
 };

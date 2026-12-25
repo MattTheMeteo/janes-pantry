@@ -1,10 +1,65 @@
 <script lang="ts">
-	import VioletGarden from '#lib/components/VioletGarden.svelte';
+	import FlowerMark from '#lib/components/FlowerMark.svelte';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
-	let featured = $derived(data.featured);
 	let pendingJobs = $derived(data.jobCounts.queued + data.jobCounts.processing);
+
+	let selectedFile = $state('');
+	let dragging = $state(false);
+	let notice = $state('');
+	let dragDepth = 0;
+	let fileInput = $state<HTMLInputElement>();
+
+	function onFilesChange(event: Event) {
+		const input = event.currentTarget as HTMLInputElement;
+		selectedFile = input.files?.[0]?.name ?? '';
+		notice = '';
+	}
+
+	function onDragEnter(event: DragEvent) {
+		event.preventDefault();
+		dragDepth += 1;
+		dragging = true;
+	}
+
+	function onDragOver(event: DragEvent) {
+		event.preventDefault();
+		if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+		dragging = true;
+	}
+
+	function onDragLeave() {
+		dragDepth = Math.max(0, dragDepth - 1);
+		dragging = dragDepth > 0;
+	}
+
+	function onDrop(event: DragEvent) {
+		event.preventDefault();
+		dragDepth = 0;
+		dragging = false;
+		const dropped = event.dataTransfer?.files;
+		if (!dropped || dropped.length === 0) return;
+		if (dropped.length > 1) {
+			if (fileInput) fileInput.value = '';
+			selectedFile = '';
+			notice = 'One file at a time, please.';
+			return;
+		}
+		if (fileInput) {
+			const transfer = new DataTransfer();
+			transfer.items.add(dropped[0]);
+			fileInput.files = transfer.files;
+		}
+		selectedFile = dropped[0].name;
+		notice = '';
+	}
+
+	function clearSelection() {
+		if (fileInput) fileInput.value = '';
+		selectedFile = '';
+		notice = '';
+	}
 
 	function previewText(text: string): string {
 		return text.replace(/\s*·\s*/g, ' / ');
@@ -41,7 +96,6 @@
 			These are recipes assembled from my grandmother's recipe box.
 		</p>
 		<div class="hero-actions">
-			<a class="btn" href="/upload">Add a recipe</a>
 			<a class="btn secondary" href="/activity">View activity</a>
 		</div>
 		{#if pendingJobs > 0}
@@ -51,25 +105,73 @@
 		{/if}
 	</div>
 
-	<div class="hero-scene">
-		<div class="specimen-sheet">
-			<div class="specimen-label">
-				<span>Pressed violet</span>
-				<span>from Grandma's garden</span>
-			</div>
-			<VioletGarden />
-		</div>
-		<a
-			class="hero-card"
-			href={featured ? `/recipes/${featured.id}` : '/upload'}
-			aria-label={featured ? `Open ${featured.title}` : 'Add a recipe'}
+	<div class="hero-box">
+		<form
+			class="recipe-box"
+			method="POST"
+			action="/upload"
+			enctype="multipart/form-data"
 		>
-			<img
-				src={featured?.has_original ? `/api/recipes/${featured.id}/image` : '/sample-card.jpg'}
-				alt={featured ? `${featured.title} recipe card` : 'Sample recipe card'}
-			/>
-			<span>{featured?.title ?? 'Your first recipe'}</span>
-		</a>
+			<div class="box-cards" aria-hidden="true">
+				<span class="box-card back"></span>
+				<span class="box-card mid"></span>
+				<span class="box-card tab">Recipes</span>
+			</div>
+			<div class="box-body">
+				<div class="box-plate">
+					<FlowerMark size={22} />
+					<span>Recipe box</span>
+					<small>{data.recipes.length} saved</small>
+				</div>
+				<label
+					class={{ dropzone: true, dragging, chosen: selectedFile !== '' }}
+					ondragenter={onDragEnter}
+					ondragover={onDragOver}
+					ondragleave={onDragLeave}
+					ondrop={onDrop}
+				>
+					<span class="drop-mark" aria-hidden="true">
+						{#if selectedFile}✓{:else}<FlowerMark size={26} />{/if}
+					</span>
+					<span class="drop-copy">
+						{#if selectedFile}
+							<strong>{selectedFile}</strong>
+							<span>Ready for the queue. Drop another file to replace it.</span>
+						{:else if dragging}
+							<strong>Let it drop into the box</strong>
+							<span>We'll add it to the reading queue.</span>
+						{:else}
+							<strong>Drag a recipe card here</strong>
+							<span>or click to choose a photo or PDF</span>
+						{/if}
+					</span>
+					<input
+						bind:this={fileInput}
+						type="file"
+						name="file"
+						accept=".jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff,.heic,.heif,.pdf,image/*,application/pdf"
+						required
+						onchange={onFilesChange}
+					/>
+				</label>
+				<div class="box-foot">
+					<span
+						class={{ 'box-note': true, error: notice !== '' }}
+						role="status"
+					>
+						{notice || (selectedFile ? 'Ready to add' : 'One file at a time · up to 50 MB')}
+					</span>
+					<div class="box-actions">
+						{#if selectedFile}
+							<button class="box-clear" type="button" onclick={clearSelection}>Clear</button>
+						{/if}
+						<button class="box-submit" type="submit" disabled={!selectedFile}>
+							Queue for reading
+						</button>
+					</div>
+				</div>
+			</div>
+		</form>
 	</div>
 </section>
 {/if}
@@ -187,83 +289,263 @@
 		font-weight: 600;
 	}
 
-	.hero-scene {
-		position: relative;
-		min-height: 390px;
+	.hero-box {
 		display: flex;
 		align-items: center;
 		justify-content: center;
+		min-height: 340px;
 	}
 
-	.specimen-sheet {
-		width: min(330px, 74%);
-		padding: 13px 17px 12px;
-		background: #fffafc;
+	.recipe-box {
+		width: min(100%, 430px);
+		margin: 0;
+	}
+
+	.box-cards {
+		position: relative;
+		height: 34px;
+	}
+
+	.box-card {
+		position: absolute;
+		display: block;
 		border: 1px solid var(--line-strong);
-		outline: 1px solid rgba(110, 72, 161, 0.14);
-		outline-offset: 5px;
-		transform: rotate(-1.6deg);
+		border-bottom: 0;
+		border-radius: 3px 3px 0 0;
+	}
+
+	.box-card.back {
+		left: 9%;
+		bottom: -20px;
+		width: 64%;
+		height: 56px;
+		background: #efe4f8;
+		transform: rotate(-2.6deg);
+		transform-origin: bottom center;
+	}
+
+	.box-card.mid {
+		right: 8%;
+		bottom: -18px;
+		width: 68%;
+		height: 54px;
+		background: #fbf5ff;
+		transform: rotate(1.8deg);
+		transform-origin: bottom center;
+	}
+
+	.box-card.tab {
+		left: 32%;
+		bottom: -18px;
+		width: 36%;
+		height: 50px;
+		padding-top: 6px;
+		background: var(--petal);
+		border-color: rgba(110, 72, 161, 0.28);
+		text-align: center;
+		font-family: var(--display);
+		font-size: 13px;
+		line-height: 1;
+		color: var(--plum);
+		z-index: 1;
+	}
+
+	.box-body {
+		position: relative;
+		z-index: 2;
 		display: grid;
-		gap: 5px;
+		gap: 12px;
+		padding: 16px;
+		background: linear-gradient(180deg, #523074 0%, #41235e 100%);
+		border: 1px solid #2f1a47;
+		border-top: 6px solid #6d4794;
+		border-radius: 5px 5px 9px 9px;
+		box-shadow:
+			8px 8px 0 var(--lilac),
+			inset 0 1px 0 rgba(255, 255, 255, 0.18);
+		color: #f8f1ff;
 	}
 
-	.specimen-label {
+	.box-plate {
 		display: flex;
-		flex-wrap: wrap;
-		justify-content: space-between;
-		gap: 2px 12px;
-		padding-bottom: 5px;
-		border-bottom: 1px solid var(--line);
-		font-size: 12px;
-		line-height: 1.4;
-		color: var(--muted);
+		align-items: center;
+		gap: 8px;
+		padding: 7px 11px;
+		background: #fffafc;
+		border-radius: 3px;
+		box-shadow: 0 2px 0 rgba(26, 12, 42, 0.35);
+		color: var(--plum);
+		font-family: var(--display);
+		font-size: 17px;
+		font-weight: 500;
+		line-height: 1.2;
 	}
 
-	.specimen-label span:first-child {
+	.box-plate small {
+		margin-left: auto;
+		font-family: 'Karla', ui-sans-serif, system-ui, sans-serif;
+		font-size: 12px;
+		font-weight: 700;
+		color: var(--muted);
+		white-space: nowrap;
+	}
+
+	.dropzone {
+		position: relative;
+		display: flex;
+		align-items: center;
+		gap: 13px;
+		min-height: 150px;
+		padding: 18px 16px;
+		background: #fffafc;
+		border: 1.5px dashed rgba(110, 72, 161, 0.55);
+		border-radius: 4px;
 		color: var(--ink);
+		cursor: pointer;
+		transition:
+			background 0.15s ease,
+			border-color 0.15s ease,
+			transform 0.15s ease;
+	}
+
+	.dropzone:hover,
+	.dropzone:focus-within,
+	.dropzone.dragging,
+	.dropzone.chosen {
+		border-color: var(--violet);
+		background: #f8efff;
+	}
+
+	.dropzone.dragging {
+		border-style: solid;
+		transform: translateY(2px);
+	}
+
+	.dropzone:focus-within {
+		outline: 3px solid #f3dff1;
+		outline-offset: 3px;
+	}
+
+	.dropzone input {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		opacity: 0;
+		cursor: pointer;
+	}
+
+	.drop-mark {
+		width: 48px;
+		height: 48px;
+		flex: 0 0 auto;
+		display: grid;
+		place-items: center;
+		border-radius: 50%;
+		background: var(--lilac-soft);
+		color: var(--violet);
+	}
+
+	.dropzone.chosen .drop-mark {
+		background: var(--green-soft);
+		color: var(--green);
+		font-size: 22px;
 		font-weight: 700;
 	}
 
-	.specimen-sheet :global(svg) {
-		width: 100%;
-		height: auto;
-		max-height: 300px;
-		display: block;
+	.drop-copy {
+		display: grid;
+		gap: 4px;
+		min-width: 0;
 	}
 
-	.hero-card {
-		position: absolute;
-		right: 1%;
-		bottom: 0;
-		width: min(210px, 43%);
-		padding: 9px 9px 11px;
-		background: var(--card);
-		border: 1px solid var(--line-strong);
-		border-top: 3px solid var(--violet);
-		border-radius: 3px;
-		box-shadow: 5px 5px 0 var(--lilac);
-		transform: rotate(2.2deg);
-		text-decoration: none;
-		color: var(--ink);
-	}
-
-	.hero-card img {
-		display: block;
-		width: 100%;
-		aspect-ratio: 4 / 3;
-		object-fit: cover;
-		border: 1px solid rgba(68, 42, 98, 0.12);
-		filter: saturate(0.86) sepia(0.06);
-	}
-
-	.hero-card span {
-		display: block;
-		padding-top: 8px;
+	.drop-copy strong {
 		font-family: var(--display);
-		font-size: 16px;
+		font-size: 20px;
 		font-weight: 500;
 		line-height: 1.2;
-		text-align: center;
+		overflow-wrap: anywhere;
+	}
+
+	.drop-copy span {
+		font-size: 13px;
+		line-height: 1.45;
+		color: var(--muted);
+	}
+
+	.box-foot {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px 10px;
+		flex-wrap: wrap;
+	}
+
+	.box-note {
+		font-size: 12px;
+		line-height: 1.4;
+		color: #e4d5f2;
+	}
+
+	.box-note.error {
+		color: #ffd2d9;
+		font-weight: 700;
+	}
+
+	.box-actions {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		margin-left: auto;
+	}
+
+	.box-clear {
+		min-height: 40px;
+		border: 0;
+		background: transparent;
+		color: #eadcf6;
+		font-size: 12px;
+		font-weight: 700;
+		text-decoration: underline;
+		padding: 4px 6px;
+		cursor: pointer;
+	}
+
+	.box-clear:hover {
+		color: #fff;
+	}
+
+	.box-submit {
+		min-height: 40px;
+		padding: 8px 12px;
+		border: 1px solid #f3e6fc;
+		border-radius: 4px;
+		background: #fffafc;
+		color: var(--plum);
+		font-size: 13px;
+		font-weight: 700;
+		line-height: 1.2;
+		box-shadow: 3px 3px 0 rgba(24, 10, 38, 0.3);
+		cursor: pointer;
+		transition:
+			background 0.15s ease,
+			transform 0.15s ease;
+	}
+
+	.box-submit:hover:not(:disabled) {
+		background: #f5e9ff;
+		transform: translate(-1px, -1px);
+	}
+
+	.box-submit:disabled {
+		opacity: 0.55;
+		cursor: not-allowed;
+		box-shadow: none;
+	}
+
+	.box-clear:focus-visible,
+	.box-submit:focus-visible {
+		outline-color: #f3dff1;
 	}
 
 	.recipe-section {
@@ -444,21 +726,13 @@
 	@media (max-width: 960px) {
 		.hero {
 			grid-template-columns: 1fr;
-			gap: 16px;
+			gap: 24px;
 			padding: 4px 0 26px;
 		}
 
-		.hero-scene {
-			min-height: 260px;
+		.hero-box {
+			min-height: 0;
 			order: 2;
-		}
-
-		.specimen-sheet {
-			width: min(280px, 68%);
-		}
-
-		.specimen-sheet :global(svg) {
-			max-height: 230px;
 		}
 
 		.recipe-grid {
@@ -479,6 +753,7 @@
 
 	@media (max-width: 540px) {
 		.hero {
+			gap: 18px;
 			padding: 2px 0 22px;
 		}
 
@@ -488,10 +763,51 @@
 
 		.lede {
 			font-size: 16px;
+			margin-bottom: 18px;
 		}
 
-		.hero-scene {
-			display: none;
+		.box-cards {
+			height: 26px;
+		}
+
+		.box-card.back,
+		.box-card.mid {
+			height: 48px;
+		}
+
+		.box-card.tab {
+			height: 44px;
+			padding-top: 5px;
+			font-size: 12px;
+		}
+
+		.box-body {
+			gap: 10px;
+			padding: 12px;
+		}
+
+		.box-plate {
+			padding: 6px 9px;
+			font-size: 16px;
+		}
+
+		.dropzone {
+			gap: 10px;
+			min-height: 108px;
+			padding: 13px 12px;
+		}
+
+		.drop-mark {
+			width: 40px;
+			height: 40px;
+		}
+
+		.drop-copy strong {
+			font-size: 18px;
+		}
+
+		.drop-copy span {
+			font-size: 12px;
 		}
 	}
 </style>
