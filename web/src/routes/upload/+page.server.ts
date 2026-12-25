@@ -13,7 +13,7 @@ export const actions: Actions = {
 		const env = getEnv();
 		const formData = await request.formData();
 		const files = formData
-			.getAll('files')
+			.getAll('file')
 			.filter((entry): entry is File => entry instanceof File && entry.size > 0);
 
 		if (files.length === 0) {

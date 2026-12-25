@@ -135,6 +135,9 @@ select {
 }
 
 .site-nav a {
+	display: inline-flex;
+	align-items: center;
+	min-height: 44px;
 	color: var(--muted);
 	text-decoration: none;
 	padding: 7px 0 5px;
@@ -197,7 +200,7 @@ select {
 }
 
 .btn.small {
-	min-height: 36px;
+	min-height: 40px;
 	padding: 8px 12px;
 	font-size: 12px;
 	box-shadow: 2px 2px 0 var(--lilac);
@@ -215,7 +218,7 @@ select {
 	gap: 6px;
 	padding: 4px 8px;
 	border-radius: 3px;
-	font-size: 11px;
+	font-size: 12px;
 	font-weight: 700;
 	text-transform: capitalize;
 	color: var(--violet);
@@ -293,7 +296,7 @@ select {
 	align-items: flex-start;
 	gap: 24px;
 	flex-wrap: wrap;
-	font-size: 12px;
+	font-size: 13px;
 	line-height: 1.6;
 }
 

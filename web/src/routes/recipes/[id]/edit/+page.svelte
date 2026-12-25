@@ -33,19 +33,47 @@
 		};
 	}
 
+	function editableBlocks(source: typeof recipe): EditableBlock[] {
+		const blocks = source.blocks
+			.map(toEditable)
+			.filter((block) => block.text.trim().length > 0);
+		const titleIndex = blocks.findIndex(
+			(block) => block.text.trim().toLowerCase() === source.title.trim().toLowerCase()
+		);
+		return blocks.filter(
+			(block, index) =>
+				index !== titleIndex &&
+				!['header', 'footer', 'number', 'header_image', 'footer_image'].includes(block.label)
+		);
+	}
+
+	let activeRecipeId = untrack(() => recipe.id);
 	let title = $state(untrack(() => recipe.title));
-	let blocks = $state<EditableBlock[]>(
-		untrack(() => recipe.blocks.map(toEditable))
-	);
+	let blocks = $state<EditableBlock[]>(untrack(() => editableBlocks(recipe)));
 
 	$effect(() => {
+		const id = recipe.id;
 		const failure = form as
 			| { error?: string; title?: string; blocks?: EditableBlock[] }
 			| null
 			| undefined;
+
+		if (id !== activeRecipeId) {
+			activeRecipeId = id;
+			untrack(() => {
+				title = recipe.title;
+				blocks = editableBlocks(recipe);
+			});
+			return;
+		}
+
 		if (failure && Array.isArray(failure.blocks)) {
-			title = failure.title ?? title;
-			blocks = failure.blocks.map((block) => ({ ...block }));
+			const failedTitle = failure.title;
+			const failedBlocks = failure.blocks;
+			untrack(() => {
+				title = failedTitle ?? title;
+				blocks = failedBlocks.map((block) => ({ ...block }));
+			});
 		}
 	});
 
@@ -82,7 +110,7 @@
 
 	<div class="edit-heading">
 		<h1>Proofread this recipe</h1>
-		<p>Compare the text with the card and fix anything the reader misheard.</p>
+		<p>Compare the text with the card and fix anything the reader misread.</p>
 	</div>
 
 	<div class="edit-layout">
@@ -156,6 +184,9 @@
 	}
 
 	.back-link {
+		display: inline-flex;
+		align-items: center;
+		min-height: 40px;
 		color: var(--muted);
 		font-size: 13px;
 		text-decoration: none;
@@ -196,7 +227,6 @@
 		background: var(--card);
 		border: 1px solid var(--line-strong);
 		border-radius: 3px;
-		box-shadow: 6px 6px 0 var(--lilac);
 	}
 
 	.image-panel img {
@@ -216,7 +246,6 @@
 		border: 1px solid var(--line-strong);
 		border-top: 4px solid var(--violet);
 		border-radius: 3px;
-		box-shadow: 6px 6px 0 var(--lilac);
 	}
 
 	.title-field {
@@ -236,13 +265,17 @@
 		border: 1px solid rgba(110, 72, 161, 0.28);
 		border-radius: 3px;
 		padding: 10px 12px;
-		outline: none;
 	}
 
 	.title-field input:focus,
 	.block-editor textarea:focus {
 		border-color: var(--violet);
-		box-shadow: 0 0 0 3px rgba(132, 91, 184, 0.16);
+	}
+
+	.title-field input:focus-visible,
+	.block-editor textarea:focus-visible {
+		outline: 3px solid var(--violet-bright);
+		outline-offset: 2px;
 	}
 
 	.blocks-head {
@@ -289,22 +322,26 @@
 	}
 
 	.block-label {
-		font-size: 11px;
+		font-size: 12px;
 		font-weight: 700;
 		color: var(--muted);
 	}
 
 	.remove {
-		border: 0;
+		min-height: 40px;
+		border: 1px solid rgba(156, 62, 79, 0.35);
+		border-radius: 3px;
 		background: transparent;
-		color: #8f6a9a;
-		font-size: 11px;
-		text-decoration: underline;
-		padding: 0;
+		color: var(--red);
+		font-size: 12px;
+		font-weight: 700;
+		padding: 6px 10px;
+		cursor: pointer;
 	}
 
 	.remove:hover {
-		color: var(--red);
+		background: var(--red-soft);
+		border-color: var(--red);
 	}
 
 	.block-editor textarea {
@@ -318,7 +355,6 @@
 		border: 1px solid rgba(110, 72, 161, 0.22);
 		border-radius: 3px;
 		padding: 9px 10px;
-		outline: none;
 	}
 
 	.editor-foot {

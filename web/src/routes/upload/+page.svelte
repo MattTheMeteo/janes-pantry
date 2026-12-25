@@ -4,10 +4,36 @@
 
 	let { form }: PageProps = $props();
 	let selectedFile = $state('');
+	let dragging = $state(false);
+	let fileInput: HTMLInputElement;
 
 	function onFilesChange(event: Event) {
 		const input = event.currentTarget as HTMLInputElement;
 		selectedFile = input.files?.[0]?.name ?? '';
+	}
+
+	function onDragOver(event: DragEvent) {
+		event.preventDefault();
+		if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+		dragging = true;
+	}
+
+	function onDrop(event: DragEvent) {
+		event.preventDefault();
+		dragging = false;
+		const dropped = event.dataTransfer?.files;
+		if (!dropped || dropped.length === 0) return;
+		if (dropped.length > 1) {
+			if (fileInput) fileInput.value = '';
+			selectedFile = 'Choose one file at a time for now.';
+			return;
+		}
+		if (fileInput) {
+			const transfer = new DataTransfer();
+			transfer.items.add(dropped[0]);
+			fileInput.files = transfer.files;
+		}
+		selectedFile = dropped[0].name;
 	}
 </script>
 
@@ -21,10 +47,10 @@
 		<h1>Tuck a recipe<br />into the box.</h1>
 		<p>
 			Choose one recipe card, clipping, or PDF. It will wait in the activity queue and be
-			read the next time the local AI model is running.
+			read the next time the reader is running.
 		</p>
 		<p class="small-print">
-			Photos stay private. Reading happens with our local AI model, not an outside service.
+			Photos stay private. Reading uses our local AI model, not an outside service.
 		</p>
 	</section>
 
@@ -34,15 +60,25 @@
 		{/if}
 
 		<form class="upload-form" method="POST" enctype="multipart/form-data">
-			<label class="dropzone">
+			<label
+				class={{ dropzone: true, dragging }}
+				ondragenter={(event) => {
+					event.preventDefault();
+					dragging = true;
+				}}
+				ondragover={onDragOver}
+				ondragleave={() => (dragging = false)}
+				ondrop={onDrop}
+			>
 				<span class="drop-icon" aria-hidden="true">+</span>
 				<span class="drop-copy">
-					<strong>Choose a recipe photo or PDF</strong>
-					<span>JPG, PNG, HEIC, TIFF, WebP, BMP, or PDF, up to 50 MB</span>
+					<strong>Choose one recipe photo or PDF</strong>
+					<span>JPG, PNG, HEIC, TIFF, WebP, BMP, or PDF. One file at a time, up to 50 MB.</span>
 				</span>
 				<input
+					bind:this={fileInput}
 					type="file"
-					name="files"
+					name="file"
 					accept=".jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff,.heic,.heif,.pdf,image/*,application/pdf"
 					required
 					onchange={onFilesChange}
@@ -103,7 +139,6 @@
 		background: var(--card);
 		border: 1px solid var(--line-strong);
 		border-radius: 4px;
-		box-shadow: 8px 8px 0 var(--lilac);
 	}
 
 	.upload-panel::before {
@@ -140,9 +175,15 @@
 	}
 
 	.dropzone:hover,
-	.dropzone:focus-within {
+	.dropzone:focus-within,
+	.dropzone.dragging {
 		border-color: var(--violet);
 		background: #f6ecff;
+	}
+
+	.dropzone:focus-within {
+		outline: 3px solid var(--violet-bright);
+		outline-offset: 3px;
 	}
 
 	.dropzone input {
@@ -179,7 +220,7 @@
 
 	.drop-copy span {
 		display: block;
-		font-size: 12px;
+		font-size: 13px;
 		color: var(--muted);
 		line-height: 1.5;
 	}
@@ -190,7 +231,7 @@
 		border-left: 3px solid var(--violet);
 		display: grid;
 		gap: 2px;
-		font-size: 12px;
+		font-size: 13px;
 	}
 
 	.selected-file span {

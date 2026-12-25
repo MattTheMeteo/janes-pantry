@@ -33,12 +33,13 @@
 	<title>Recipe box · Jane's Pantry</title>
 </svelte:head>
 
+{#if !data.query}
 <section class="hero">
 	<div class="hero-copy">
 		<h1>Grandma's recipes,<br />kept close.</h1>
 		<p class="lede">
 			The family recipe box, gathered in one place. Add a photo of a card or clipping, and
-			the local AI model will read it for you.
+			our reader will turn it into text.
 		</p>
 		<div class="hero-actions">
 			<a class="btn" href="/upload">Add a recipe</a>
@@ -46,13 +47,19 @@
 		</div>
 		{#if pendingJobs > 0}
 			<p class="pending-note">
-				{pendingJobs} recipe{pendingJobs === 1 ? '' : 's'} waiting to be read by the local AI model.
+				{pendingJobs} recipe{pendingJobs === 1 ? '' : 's'} waiting to be read.
 			</p>
 		{/if}
 	</div>
 
 	<div class="hero-scene">
-		<VioletGarden />
+		<div class="specimen-sheet">
+			<div class="specimen-label">
+				<span>Pressed violet</span>
+				<span>from Grandma's garden</span>
+			</div>
+			<VioletGarden />
+		</div>
 		<a
 			class="hero-card"
 			href={featured ? `/recipes/${featured.id}` : '/upload'}
@@ -66,6 +73,7 @@
 		</a>
 	</div>
 </section>
+{/if}
 
 <section class="recipe-section" aria-label="Recipes">
 	<div class="section-head">
@@ -88,8 +96,8 @@
 				name="q"
 				type="search"
 				value={data.query}
-				placeholder="Search recipes and ingredients"
-				aria-label="Search recipes and ingredients"
+				placeholder="Search recipes or ingredients"
+				aria-label="Search recipes or ingredients"
 			/>
 			<button class="search-submit" type="submit">Search</button>
 		</form>
@@ -100,7 +108,7 @@
 			<h2>The recipe box is empty</h2>
 			<p>
 				Upload a photo of a recipe card, clipping, or PDF. It will wait in the activity
-				queue until the local AI model reads it.
+				queue until it's read.
 			</p>
 			<a class="btn" href="/upload">Add the first recipe</a>
 		</div>
@@ -122,10 +130,7 @@
 						/>
 					</div>
 					<div class="recipe-copy">
-						<div class="recipe-heading">
-							<h3>{recipe.title}</h3>
-							<span class="status-pill ready">Ready</span>
-						</div>
+						<h3>{recipe.title}</h3>
 						{#if recipe.match_snippet}
 							<p class="snippet">
 								{#each snippetParts(recipe.match_snippet) as part}{#if part.mark}<mark>{part.text}</mark>{:else}{part.text}{/if}{/each}
@@ -135,7 +140,6 @@
 						{/if}
 						<div class="recipe-foot">
 							<span class="source-name">{recipe.source_filename}</span>
-							<span class="open-label">Open recipe</span>
 						</div>
 					</div>
 				</a>
@@ -147,28 +151,28 @@
 <style>
 	.hero {
 		display: grid;
-		grid-template-columns: minmax(0, 1.02fr) minmax(360px, 0.98fr);
-		gap: 52px;
+		grid-template-columns: minmax(0, 1.08fr) minmax(320px, 0.92fr);
+		gap: 44px;
 		align-items: center;
-		padding: 26px 0 58px;
+		padding: 18px 0 42px;
 	}
 
 	h1 {
 		font-family: var(--display);
-		font-size: clamp(46px, 6.2vw, 82px);
-		line-height: 0.98;
-		letter-spacing: -0.04em;
+		font-size: clamp(42px, 5.1vw, 66px);
+		line-height: 1;
+		letter-spacing: -0.035em;
 		font-weight: 500;
-		margin: 0 0 24px;
+		margin: 0 0 18px;
 		color: var(--ink);
 	}
 
 	.lede {
-		font-size: 18px;
-		line-height: 1.65;
+		font-size: 17px;
+		line-height: 1.6;
 		color: var(--ink-soft);
-		max-width: 44ch;
-		margin: 0 0 30px;
+		max-width: 42ch;
+		margin: 0 0 24px;
 	}
 
 	.hero-actions {
@@ -178,7 +182,7 @@
 	}
 
 	.pending-note {
-		margin: 16px 0 0;
+		margin: 14px 0 0;
 		font-size: 13px;
 		color: var(--violet);
 		font-weight: 600;
@@ -186,41 +190,62 @@
 
 	.hero-scene {
 		position: relative;
-		min-height: 520px;
-		display: grid;
-		place-items: center;
+		min-height: 390px;
+		display: flex;
+		align-items: center;
+		justify-content: center;
 	}
 
-	.hero-scene > :global(svg) {
-		width: min(100%, 520px);
+	.specimen-sheet {
+		width: min(330px, 74%);
+		padding: 13px 17px 12px;
+		background: #fffafc;
+		border: 1px solid var(--line-strong);
+		outline: 1px solid rgba(110, 72, 161, 0.14);
+		outline-offset: 5px;
+		transform: rotate(-1.6deg);
+		display: grid;
+		gap: 5px;
+	}
+
+	.specimen-label {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: space-between;
+		gap: 2px 12px;
+		padding-bottom: 5px;
+		border-bottom: 1px solid var(--line);
+		font-size: 12px;
+		line-height: 1.4;
+		color: var(--muted);
+	}
+
+	.specimen-label span:first-child {
+		color: var(--ink);
+		font-weight: 700;
+	}
+
+	.specimen-sheet :global(svg) {
+		width: 100%;
 		height: auto;
+		max-height: 300px;
 		display: block;
 	}
 
 	.hero-card {
 		position: absolute;
-		right: 6%;
-		bottom: 7%;
-		width: min(250px, 48%);
-		padding: 11px 11px 13px;
+		right: 1%;
+		bottom: 0;
+		width: min(210px, 43%);
+		padding: 9px 9px 11px;
 		background: var(--card);
 		border: 1px solid var(--line-strong);
+		border-top: 3px solid var(--violet);
 		border-radius: 3px;
-		box-shadow: 7px 7px 0 rgba(110, 72, 161, 0.2);
-		transform: rotate(3.2deg);
+		box-shadow: 5px 5px 0 var(--lilac);
+		transform: rotate(2.2deg);
 		text-decoration: none;
 		color: var(--ink);
-	}
-
-	.hero-card::before {
-		content: '';
-		position: absolute;
-		top: -8px;
-		left: 28px;
-		width: 58px;
-		height: 17px;
-		background: rgba(211, 170, 92, 0.52);
-		transform: rotate(-4deg);
 	}
 
 	.hero-card img {
@@ -234,9 +259,9 @@
 
 	.hero-card span {
 		display: block;
-		padding-top: 10px;
+		padding-top: 8px;
 		font-family: var(--display);
-		font-size: 19px;
+		font-size: 16px;
 		font-weight: 500;
 		line-height: 1.2;
 		text-align: center;
@@ -274,20 +299,24 @@
 		display: flex;
 		align-items: center;
 		gap: 8px;
-		min-width: 230px;
-		padding: 8px 2px;
+		flex: 0 1 360px;
+		min-width: 0;
+		padding: 2px 0;
 		border-bottom: 1px solid var(--line-strong);
 		color: var(--muted);
 		font-size: 14px;
+		border-radius: 2px;
 	}
 
 	.search input {
+		flex: 1;
+		min-width: 0;
+		min-height: 40px;
 		border: 0;
 		background: transparent;
 		outline: none;
-		width: 100%;
 		color: var(--ink);
-		padding: 2px 0;
+		padding: 4px 0;
 	}
 
 	.search input::placeholder {
@@ -295,12 +324,14 @@
 	}
 
 	.search-submit {
+		appearance: none;
 		border: 0;
 		border-left: 1px solid var(--line);
 		background: transparent;
-		padding: 2px 0 2px 10px;
+		min-height: 40px;
+		padding: 4px 2px 4px 10px;
 		color: var(--violet);
-		font-size: 12px;
+		font-size: 13px;
 		font-weight: 700;
 		cursor: pointer;
 	}
@@ -311,11 +342,13 @@
 
 	.search:focus-within {
 		border-bottom-color: var(--violet);
+		outline: 3px solid var(--violet-bright);
+		outline-offset: 4px;
 	}
 
 	.recipe-grid {
 		display: grid;
-		grid-template-columns: repeat(3, minmax(0, 1fr));
+		grid-template-columns: repeat(auto-fit, minmax(280px, 360px));
 		gap: 24px;
 	}
 
@@ -364,14 +397,7 @@
 		flex: 1;
 	}
 
-	.recipe-heading {
-		display: flex;
-		align-items: start;
-		justify-content: space-between;
-		gap: 12px;
-	}
-
-	.recipe-heading h3 {
+	.recipe-copy h3 {
 		margin: 0;
 		font-family: var(--display);
 		font-size: 22px;
@@ -383,7 +409,7 @@
 	.snippet {
 		margin: 0;
 		color: var(--muted);
-		font-size: 13px;
+		font-size: 14px;
 		line-height: 1.55;
 		flex: 1;
 		display: -webkit-box;
@@ -406,7 +432,7 @@
 		gap: 10px;
 		padding-top: 10px;
 		border-top: 1px solid var(--line);
-		font-size: 11px;
+		font-size: 12px;
 		color: var(--muted);
 	}
 
@@ -416,22 +442,24 @@
 		white-space: nowrap;
 	}
 
-	.open-label {
-		color: var(--violet);
-		font-weight: 700;
-		white-space: nowrap;
-	}
-
 	@media (max-width: 960px) {
 		.hero {
 			grid-template-columns: 1fr;
-			gap: 24px;
-			padding-top: 12px;
+			gap: 16px;
+			padding: 4px 0 26px;
 		}
 
 		.hero-scene {
-			min-height: 440px;
+			min-height: 260px;
 			order: 2;
+		}
+
+		.specimen-sheet {
+			width: min(280px, 68%);
+		}
+
+		.specimen-sheet :global(svg) {
+			max-height: 230px;
 		}
 
 		.recipe-grid {
@@ -441,31 +469,30 @@
 		.section-head {
 			align-items: start;
 			flex-direction: column;
-			gap: 14px;
+			gap: 12px;
 		}
 
 		.search {
 			width: 100%;
+			flex-basis: 100%;
 		}
 	}
 
 	@media (max-width: 540px) {
+		.hero {
+			padding: 2px 0 22px;
+		}
+
 		h1 {
-			font-size: 43px;
+			font-size: 37px;
+		}
+
+		.lede {
+			font-size: 16px;
 		}
 
 		.hero-scene {
-			min-height: 370px;
-		}
-
-		.hero-card {
-			width: 47%;
-			right: 4%;
-			bottom: 4%;
-		}
-
-		.hero-card span {
-			font-size: 16px;
+			display: none;
 		}
 	}
 </style>

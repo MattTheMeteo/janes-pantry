@@ -1,71 +1,64 @@
-<svg viewBox="0 0 520 600" fill="none" aria-hidden="true">
+<svg viewBox="0 0 430 500" fill="none" aria-hidden="true">
 	<defs>
-		<g id="violet-flower">
-			<path d="M0 0C-9-7-23-11-29-2C-22 10-8 10 0 0Z" fill="currentColor" transform="rotate(0)" />
-			<path d="M0 0C-9-7-23-11-29-2C-22 10-8 10 0 0Z" fill="currentColor" transform="rotate(72) scale(0.92)" opacity="0.92" />
-			<path d="M0 0C-9-7-23-11-29-2C-22 10-8 10 0 0Z" fill="currentColor" transform="rotate(144)" />
-			<path d="M0 0C-9-7-23-11-29-2C-22 10-8 10 0 0Z" fill="currentColor" transform="rotate(216) scale(0.9)" opacity="0.9" />
-			<path d="M0 0C-9-7-23-11-29-2C-22 10-8 10 0 0Z" fill="currentColor" transform="rotate(288) scale(0.96)" />
-			<circle r="7" fill="#d3aa5c" />
-			<circle r="2.6" cx="-1.4" cy="-1.4" fill="#f4dda2" />
-			<path d="M0 3V8M3 0H8M-3 0H-8" stroke="#d3aa5c" stroke-width="1.4" stroke-linecap="round" opacity="0.55" />
+		<g id="pressed-violet">
+			<path d="M1 1C-9-7-8-25 2-31C12-25 14-9 5 1Z" fill="currentColor" />
+			<path d="M4 2C15-7 30-4 35 6C29 17 12 17 3 7Z" fill="currentColor" opacity="0.94" />
+			<path d="M3 6C9 17 4 31-6 34C-15 27-13 11-4 4Z" fill="currentColor" opacity="0.88" />
+			<path d="M-3 5C-11 16-26 21-34 12C-30 1-16-5-5-2Z" fill="currentColor" opacity="0.97" />
+			<path d="M-4 1C-15-8-20-21-11-28C-1-26 4-14 2-4Z" fill="currentColor" opacity="0.9" />
+			<path d="M0-2C-2-11 0-20 3-25M4 1C12-3 20-4 28-1M2 6C4 14 2 23-3 29M-4 4C-12 8-20 11-27 9" stroke="#3f255c" stroke-width="0.9" opacity="0.25" />
+			<circle cx="0" cy="2" r="5.2" fill="#d3aa5c" />
+			<circle cx="-1.3" cy="0.7" r="2" fill="#f3dca1" />
+			<path d="M0 5V9M4 2H8M-4 2H-8" stroke="#d3aa5c" stroke-width="1.1" stroke-linecap="round" opacity="0.65" />
 		</g>
-		<g id="leaf">
-			<path d="M0 0C18-11 43-12 64 0C43 12 18 11 0 0Z" fill="currentColor" />
-			<path d="M6 0H57" stroke="#f4eefb" stroke-width="1" stroke-linecap="round" opacity="0.35" />
+		<g id="pressed-leaf">
+			<path d="M0 0C13-12 38-14 60-3C42 11 18 11 0 0Z" fill="currentColor" />
+			<path d="M5-1C22-5 40-6 54-3M14-3L20-8M24-4L31-9M32-5L38-8" stroke="#f8f2fb" stroke-width="0.8" opacity="0.4" />
 		</g>
 	</defs>
 
-	<path d="M258 18C369 10 476 87 491 223C507 364 462 521 280 572C103 621 22 470 27 306C32 139 124 28 258 18Z" fill="#e8dcf4" />
-	<path d="M258 31C361 24 462 98 476 226C491 359 450 506 279 557" stroke="#cdb9e3" stroke-width="1.2" stroke-dasharray="2 8" stroke-linecap="round" />
-
-	<g stroke="#56725c" stroke-width="3" stroke-linecap="round">
-		<path d="M263 552C270 460 247 368 194 275" />
-		<path d="M277 548C302 447 346 355 402 242" />
-		<path d="M245 484C205 430 164 386 121 342" />
-		<path d="M315 508C362 442 405 360 435 180" />
-		<path d="M241 352C224 318 184 281 147 246" />
+	<g stroke="#56725c" stroke-width="2.5" stroke-linecap="round">
+		<path d="M116 452C154 386 204 290 262 138" />
+		<path d="M193 330C228 286 279 254 323 242" />
+		<path d="M245 456C285 394 328 322 354 250" />
+		<path d="M144 395C116 352 91 307 76 260" />
 	</g>
 
-	<use href="#leaf" transform="translate(239 494) rotate(158) scale(0.72)" style="color:#5d7c62" />
-	<use href="#leaf" transform="translate(278 472) rotate(14) scale(0.8)" style="color:#708f70" />
-	<use href="#leaf" transform="translate(228 412) rotate(188) scale(0.66)" style="color:#55745a" />
-	<use href="#leaf" transform="translate(332 420) rotate(32) scale(0.78)" style="color:#648269" />
-	<use href="#leaf" transform="translate(384 329) rotate(42) scale(0.7)" style="color:#547159" />
-	<use href="#leaf" transform="translate(165 388) rotate(196) scale(0.64)" style="color:#6b886e" />
-	<use href="#leaf" transform="translate(414 262) rotate(70) scale(0.58)" style="color:#5d7c62" />
+	<use href="#pressed-leaf" transform="translate(157 391) rotate(206) scale(0.78)" style="color:#5f7d63" />
+	<use href="#pressed-leaf" transform="translate(211 296) rotate(22) scale(0.72)" style="color:#6e8d70" />
+	<use href="#pressed-leaf" transform="translate(207 337) rotate(186) scale(0.64)" style="color:#557359" />
+	<use href="#pressed-leaf" transform="translate(302 359) rotate(38) scale(0.72)" style="color:#638167" />
+	<use href="#pressed-leaf" transform="translate(336 292) rotate(70) scale(0.62)" style="color:#56745a" />
+	<use href="#pressed-leaf" transform="translate(121 356) rotate(192) scale(0.58)" style="color:#668568" />
 
-	<use href="#violet-flower" transform="translate(194 269) rotate(-12) scale(1.3)" style="color:#7f54b1" />
-	<use href="#violet-flower" transform="translate(402 236) rotate(9) scale(1.18)" style="color:#9268c4" />
-	<use href="#violet-flower" transform="translate(121 339) rotate(-18) scale(0.96)" style="color:#6f469f" />
-	<use href="#violet-flower" transform="translate(436 172) rotate(14) scale(0.9)" style="color:#a47bd1" />
-	<use href="#violet-flower" transform="translate(147 243) rotate(-4) scale(0.68)" style="color:#b28add" />
+	<use href="#pressed-violet" transform="translate(264 128) rotate(-10) scale(1.28)" style="color:#7950aa" />
+	<use href="#pressed-violet" transform="translate(322 240) rotate(14) scale(1.02)" style="color:#946bc2" />
+	<use href="#pressed-violet" transform="translate(155 252) rotate(-22) scale(0.92)" style="color:#6f479f" />
+	<use href="#pressed-violet" transform="translate(76 258) rotate(-5) scale(0.62)" style="color:#aa80d2" />
 
-	<g transform="translate(313 112) rotate(4)">
-		<path d="M0 112C4 76 6 43 7 0" stroke="#56725c" stroke-width="2.4" stroke-linecap="round" />
-		<g fill="#9a70cb">
-			<ellipse cx="0" cy="-4" rx="5" ry="11" />
-			<ellipse cx="-7" cy="14" rx="4.5" ry="10" transform="rotate(-28 -7 14)" fill="#b48bdb" />
-			<ellipse cx="10" cy="19" rx="4.5" ry="10" transform="rotate(28 10 19)" fill="#8359b5" />
-			<ellipse cx="-8" cy="37" rx="4.5" ry="9" transform="rotate(-30 -8 37)" fill="#a57ad1" />
-			<ellipse cx="10" cy="45" rx="4.5" ry="9" transform="rotate(30 10 45)" fill="#9166c1" />
-			<ellipse cx="-7" cy="61" rx="4" ry="8" transform="rotate(-35 -7 61)" fill="#b78fdc" />
-			<ellipse cx="9" cy="69" rx="4" ry="8" transform="rotate(35 9 69)" fill="#9d72cb" />
+	<g transform="translate(348 162) rotate(4)">
+		<path d="M0 88C2 58 4 31 5 0" stroke="#56725c" stroke-width="2" stroke-linecap="round" />
+		<g fill="#9c73c9">
+			<path d="M1-2C-3-8-4-16 0-22C5-16 5-8 2-2Z" />
+			<path d="M-1 15C-5 9-6 2-2-5C3 1 3 9 0 15Z" fill="#b18bda" />
+			<path d="M7 22C12 16 13 9 9 3C4 9 4 16 7 22Z" fill="#8258b3" />
+			<path d="M-1 37C-5 31-6 24-2 17C3 23 3 30 0 37Z" fill="#a77bd2" />
+			<path d="M8 45C13 39 14 32 10 26C5 32 5 39 8 45Z" fill="#9368c2" />
+			<path d="M0 59C-4 53-5 46-1 39C4 45 4 52 0 59Z" fill="#b88fde" />
+			<path d="M8 67C12 61 13 54 10 48C5 54 5 61 8 67Z" fill="#9f74cc" />
 		</g>
 	</g>
 
-	<g transform="translate(68 167) rotate(-20)">
-		<path d="M0 104C-1 68 2 33 7 0" stroke="#56725c" stroke-width="2" stroke-linecap="round" />
-		<g fill="#b188d8">
-			<ellipse cx="6" cy="6" rx="4" ry="9" />
-			<ellipse cx="-2" cy="24" rx="3.5" ry="8" transform="rotate(-22 -2 24)" fill="#9469c4" />
-			<ellipse cx="11" cy="35" rx="3.5" ry="8" transform="rotate(24 11 35)" fill="#c09be2" />
-			<ellipse cx="-1" cy="52" rx="3.5" ry="7" transform="rotate(-25 -1 52)" fill="#a67bd1" />
-			<ellipse cx="10" cy="65" rx="3.5" ry="7" transform="rotate(25 10 65)" fill="#8f65c0" />
+	<g transform="translate(270 414) rotate(39)">
+		<path d="M0 61C1 39 2 19 3 0" stroke="#56725c" stroke-width="1.8" stroke-linecap="round" />
+		<g fill="#b38cdb">
+			<path d="M0-1C-4-6-4-13 0-17C5-12 5-6 1-1Z" />
+			<path d="M1 12C5 7 5 0 2-5C-3 0-3 7 0 12Z" fill="#9a70c8" />
+			<path d="M5 24C9 18 9 11 6 6C1 11 1 18 5 24Z" fill="#c19de3" />
+			<path d="M3 35C7 30 8 23 5 18C0 23 0 30 3 35Z" fill="#8f65bf" />
 		</g>
 	</g>
 
-	<path d="M135 514C143 508 151 514 150 525C145 532 136 530 132 524C131 519 132 516 135 514Z" fill="#e8b7d6" transform="rotate(18 140 520)" />
-	<path d="M417 477C425 471 433 477 432 488C427 495 418 493 414 487C413 482 414 479 417 477Z" fill="#d9b2e8" transform="rotate(-24 424 484)" />
-	<path d="M83 456C91 450 99 456 98 467C93 474 84 472 80 466C79 461 80 458 83 456Z" fill="#e8b7d6" transform="rotate(36 89 462)" />
+	<path d="M365 93C372 100 374 112 364 116C356 110 354 99 360 92C362 91 364 91 365 93Z" fill="#b288d9" opacity="0.85" />
+	<path d="M66 113C74 119 76 131 67 138C58 132 56 119 62 113C64 111 65 112 66 113Z" fill="#e8b7d6" opacity="0.8" />
 </svg>

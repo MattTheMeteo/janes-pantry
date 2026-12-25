@@ -93,6 +93,9 @@
 	}
 
 	.back-link {
+		display: inline-flex;
+		align-items: center;
+		min-height: 40px;
 		color: var(--muted);
 		font-size: 13px;
 		text-decoration: none;
@@ -131,7 +134,6 @@
 		background: var(--card);
 		border: 1px solid var(--line-strong);
 		border-radius: 3px;
-		box-shadow: 7px 7px 0 var(--lilac);
 		position: sticky;
 		top: 98px;
 	}
@@ -151,7 +153,7 @@
 		gap: 12px;
 		padding: 11px 3px 2px;
 		color: var(--muted);
-		font-size: 11px;
+		font-size: 12px;
 	}
 
 	.image-panel figcaption span:first-child {

@@ -12,7 +12,7 @@
 <svelte:head>
 	<link rel="icon" href={favicon} />
 	<title>Jane's Pantry</title>
-	<meta name="description" content="A private family recipe box, read by our local AI model." />
+	<meta name="description" content="A private family recipe box." />
 </svelte:head>
 
 <div class="site-frame">
