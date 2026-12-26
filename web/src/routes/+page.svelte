@@ -4,7 +4,9 @@
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
-	let pendingJobs = $derived(data.jobCounts.queued + data.jobCounts.processing);
+	let pendingJobs = $derived(
+		data.jobCounts ? data.jobCounts.queued + data.jobCounts.processing : 0
+	);
 	let searchValue = $state('');
 	let debounceTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -66,30 +68,34 @@
 </svelte:head>
 
 {#if !data.query && !data.author}
-	<section class="hero">
+	<section class={{ hero: true, 'hero-public': !data.user }}>
 		<div class="hero-copy">
 			<h1>Livingston Family Recipes</h1>
 			<p class="lede">
 				These are recipes assembled from my grandmother's recipe box.
 			</p>
 			<div class="hero-actions">
-				<a class="btn secondary" href="/activity">View activity</a>
+				{#if data.user}
+					<a class="btn secondary" href="/activity">View activity</a>
+				{/if}
 				{#if data.recipes.length > 1}
 					<button class="btn secondary" type="button" onclick={pickRandomRecipe}>
 						Pick a recipe for me
 					</button>
 				{/if}
 			</div>
-			{#if pendingJobs > 0}
+			{#if data.user && pendingJobs > 0}
 				<p class="pending-note">
 					{pendingJobs} recipe{pendingJobs === 1 ? '' : 's'} waiting to be read.
 				</p>
 			{/if}
 		</div>
 
-		<div class="hero-box">
-			<RecipeDropzone variant="box" action="/upload" recipeCount={data.recipes.length} />
-		</div>
+		{#if data.user}
+			<div class="hero-box">
+				<RecipeDropzone variant="box" action="/upload" recipeCount={data.recipes.length} />
+			</div>
+		{/if}
 	</section>
 {/if}
 
@@ -148,11 +154,15 @@
 	{#if !data.query && !data.author && data.recipes.length === 0}
 		<div class="empty-state">
 			<h2>Recipe box is empty</h2>
-			<p>
-				Upload a photo of a recipe card, clipping, or PDF. It will wait in the activity
-				queue until it's read.
-			</p>
-			<a class="btn" href="/upload">Add the first recipe</a>
+			{#if data.user}
+				<p>
+					Upload a photo of a recipe card, clipping, or PDF. It will wait in the activity
+					queue until it's read.
+				</p>
+				<a class="btn" href="/upload">Add the first recipe</a>
+			{:else}
+				<p>Recipes from Grandma's box are being added — check back soon.</p>
+			{/if}
 		</div>
 	{:else if data.recipes.length === 0}
 		<div class="empty-state">
@@ -204,6 +214,11 @@
 		gap: 44px;
 		align-items: center;
 		padding: 18px 0 42px;
+	}
+
+	.hero-public {
+		grid-template-columns: minmax(0, 1fr);
+		padding: 12px 0 32px;
 	}
 
 	h1 {

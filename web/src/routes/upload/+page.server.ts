@@ -1,9 +1,20 @@
 import { fail, redirect } from '@sveltejs/kit';
 import { createUploadJob, getEnv } from '#lib/server/db';
-import type { Actions } from './$types';
+import type { Actions, PageServerLoad } from './$types';
+
+export const load: PageServerLoad = async ({ locals }) => {
+	if (!locals.user) {
+		throw redirect(303, '/login?next=/upload');
+	}
+	return {};
+};
 
 export const actions: Actions = {
-	default: async ({ request }) => {
+	default: async ({ request, locals }) => {
+		if (!locals.user) {
+			return fail(401, { error: 'Family sign-in is required to upload recipes.' });
+		}
+
 		const env = getEnv();
 		const formData = await request.formData();
 		const files = formData

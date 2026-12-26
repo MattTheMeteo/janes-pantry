@@ -43,9 +43,19 @@ resource "cloudflare_zero_trust_access_application" "pantry" {
   count            = local.enable_access ? 1 : 0
   account_id       = var.account_id
   name             = "Jane's Pantry"
-  domain           = var.site_domain
+  domain           = "${var.site_domain}/login"
   type             = "self_hosted"
   session_duration = "720h"
+
+  # Keep browsing and reading recipes/comments public; gate sign-in, uploads,
+  # queue activity, recipe editing, and the OCR worker API behind Access.
+  destinations = [
+    { type = "public", uri = "${var.site_domain}/login" },
+    { type = "public", uri = "${var.site_domain}/upload" },
+    { type = "public", uri = "${var.site_domain}/activity" },
+    { type = "public", uri = "${var.site_domain}/recipes/*/edit" },
+    { type = "public", uri = "${var.site_domain}/api/worker/*" },
+  ]
 
   policies = concat(
     length(cloudflare_zero_trust_access_policy.family) > 0 ? [

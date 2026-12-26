@@ -131,7 +131,9 @@
 			<button class="btn secondary small" type="button" onclick={() => window.print()}>
 				Print card
 			</button>
-			<a class="btn small" href={`/recipes/${recipe.id}/edit`}>Edit recipe</a>
+			{#if data.user}
+				<a class="btn small" href={`/recipes/${recipe.id}/edit`}>Edit recipe</a>
+			{/if}
 			{#if recipe.markdown}
 				<a class="btn secondary small" href={`/api/recipes/${recipe.id}/markdown`}>
 					Download Markdown
@@ -275,51 +277,65 @@
 				{/if}
 			</div>
 
-			<form
-				class="comment-form"
-				method="POST"
-				{@attach enhance(() => {
-					postingComment = true;
-					rememberName(commentAuthor);
-					return async ({ result, update }) => {
-						postingComment = false;
-						if (result.type === 'redirect') {
-							commentBody = '';
-						}
-						await update({ reset: false });
-					};
-				})}
-			>
-				{#if form?.error}
-					<div class="notice" role="alert">{form.error}</div>
-				{/if}
-				<h3>Leave a comment</h3>
-				<label class="comment-field">
-					<span>Your name</span>
-					<input
-						name="commentAuthor"
-						bind:value={commentAuthor}
-						required
-						maxlength="80"
-						autocomplete="name"
-						placeholder="Your name"
-					/>
-				</label>
-				<label class="comment-field">
-					<span>Comment</span>
-					<textarea
-						name="commentBody"
-						bind:value={commentBody}
-						required
-						maxlength="2000"
-						rows="4"
-						placeholder="Share a note about this recipe"
-					></textarea>
-				</label>
-				<button class="btn" type="submit" disabled={postingComment}>
-					{postingComment ? 'Posting…' : 'Post comment'}
-				</button>
-			</form>
+			{#if data.user}
+				<form
+					class="comment-form"
+					method="POST"
+					{@attach enhance(() => {
+						postingComment = true;
+						rememberName(commentAuthor);
+						return async ({ result, update }) => {
+							postingComment = false;
+							if (result.type === 'redirect') {
+								commentBody = '';
+							}
+							await update({ reset: false });
+						};
+					})}
+				>
+					{#if form?.error}
+						<div class="notice" role="alert">{form.error}</div>
+					{/if}
+					<h3>Leave a comment</h3>
+					<label class="comment-field">
+						<span>Your name</span>
+						<input
+							name="commentAuthor"
+							bind:value={commentAuthor}
+							required
+							maxlength="80"
+							autocomplete="name"
+							placeholder="Your name"
+						/>
+					</label>
+					<label class="comment-field">
+						<span>Comment</span>
+						<textarea
+							name="commentBody"
+							bind:value={commentBody}
+							required
+							maxlength="2000"
+							rows="4"
+							placeholder="Share a note about this recipe"
+						></textarea>
+					</label>
+					<button class="btn" type="submit" disabled={postingComment}>
+						{postingComment ? 'Posting…' : 'Post comment'}
+					</button>
+				</form>
+			{:else}
+				<div class="comment-signin">
+					<h3>Family notes</h3>
+					<p>Sign in with a family email to leave a comment or proofread this recipe.</p>
+					<a
+						class="btn secondary small"
+						href={`/login?next=${encodeURIComponent(`/recipes/${recipe.id}`)}`}
+						data-sveltekit-reload
+					>
+						Family sign in
+					</a>
+				</div>
+			{/if}
 		</div>
 	</section>
 </div>
@@ -783,6 +799,34 @@
 	}
 
 	.comment-form .btn {
+		justify-self: start;
+	}
+
+	.comment-signin {
+		display: grid;
+		gap: 10px;
+		padding: 20px 21px 22px;
+		background: var(--card);
+		border: 1px solid var(--line-strong);
+		border-top: 4px solid var(--lilac);
+		border-radius: 3px;
+	}
+
+	.comment-signin h3 {
+		font-family: var(--display);
+		font-size: 23px;
+		font-weight: 500;
+		margin: 0;
+	}
+
+	.comment-signin p {
+		margin: 0;
+		color: var(--muted);
+		font-size: 14px;
+		line-height: 1.55;
+	}
+
+	.comment-signin .btn {
 		justify-self: start;
 	}
 

@@ -1,14 +1,11 @@
 import { error, fail, redirect } from '@sveltejs/kit';
-import {
-	getAccessUserName,
-	getEnv,
-	getRecipe,
-	updateRecipe,
-	type RecipeEditBlock
-} from '#lib/server/db';
+import { getEnv, getRecipe, updateRecipe, type RecipeEditBlock } from '#lib/server/db';
 import type { Actions, PageServerLoad } from './$types';
 
-export const load: PageServerLoad = async ({ params, request }) => {
+export const load: PageServerLoad = async ({ params, locals }) => {
+	if (!locals.user) {
+		throw redirect(303, `/login?next=/recipes/${params.id}/edit`);
+	}
 	const env = getEnv();
 	const recipe = await getRecipe(env, params.id);
 	if (!recipe) {
@@ -16,7 +13,7 @@ export const load: PageServerLoad = async ({ params, request }) => {
 	}
 	return {
 		recipe,
-		defaultUserName: getAccessUserName(request)
+		defaultUserName: locals.user.name
 	};
 };
 
@@ -42,8 +39,7 @@ function parseOrder(raw: string): number | null {
 }
 
 export const actions: Actions = {
-	default: async ({ request, params }) => {
-		const env = getEnv();
+	default: async ({ request, params, locals }) => {
 		const formData = await request.formData();
 		const title = String(formData.get('title') ?? '');
 		const author = String(formData.get('author') ?? '');
@@ -52,6 +48,16 @@ export const actions: Actions = {
 		const labels = formData.getAll('label').map((value) => String(value));
 		const orders = formData.getAll('order').map((value) => String(value));
 		const boxes = formData.getAll('box').map((value) => String(value));
+
+		if (!locals.user) {
+			return fail(401, {
+				error: 'Family sign-in is required to edit recipes.',
+				title,
+				author,
+				editorName,
+				blocks: [] as RecipeEditBlock[]
+			});
+		}
 
 		if (
 			texts.length !== labels.length ||
@@ -74,6 +80,7 @@ export const actions: Actions = {
 			text
 		}));
 
+		const env = getEnv();
 		try {
 			await updateRecipe(env, params.id, { title, author, editorName, blocks });
 		} catch (err) {

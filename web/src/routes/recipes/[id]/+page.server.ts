@@ -1,7 +1,6 @@
 import { error, fail, redirect } from '@sveltejs/kit';
 import {
 	addRecipeComment,
-	getAccessUserName,
 	getEnv,
 	getRecipe,
 	listRecipeComments,
@@ -10,7 +9,7 @@ import {
 } from '#lib/server/db';
 import type { Actions, PageServerLoad } from './$types';
 
-export const load: PageServerLoad = async ({ params, url, request }) => {
+export const load: PageServerLoad = async ({ params, url, locals }) => {
 	const env = getEnv();
 	const recipe = await getRecipe(env, params.id);
 	if (!recipe) {
@@ -26,19 +25,27 @@ export const load: PageServerLoad = async ({ params, url, request }) => {
 		edits,
 		comments,
 		siblings,
-		defaultUserName: getAccessUserName(request),
+		defaultUserName: locals.user?.name ?? '',
 		saved: url.searchParams.get('saved') === '1',
 		commented: url.searchParams.get('commented') === '1'
 	};
 };
 
 export const actions: Actions = {
-	default: async ({ request, params }) => {
-		const env = getEnv();
+	default: async ({ request, params, locals }) => {
 		const formData = await request.formData();
 		const commentAuthor = String(formData.get('commentAuthor') ?? '');
 		const commentBody = String(formData.get('commentBody') ?? '');
 
+		if (!locals.user) {
+			return fail(401, {
+				error: 'Family sign-in is required to leave a comment.',
+				commentAuthor,
+				commentBody
+			});
+		}
+
+		const env = getEnv();
 		try {
 			await addRecipeComment(env, params.id, commentAuthor, commentBody);
 		} catch (err) {

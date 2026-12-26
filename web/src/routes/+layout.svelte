@@ -5,14 +5,14 @@
 	import { page } from '$app/state';
 	import type { LayoutProps } from './$types';
 
-	let { children }: LayoutProps = $props();
+	let { children, data }: LayoutProps = $props();
 	let path = $derived(page.url.pathname);
 </script>
 
 <svelte:head>
 	<link rel="icon" href={favicon} />
 	<title>Jane's Pantry</title>
-	<meta name="description" content="A private family recipe box." />
+	<meta name="description" content="A family recipe box." />
 </svelte:head>
 
 <div class="site-frame">
@@ -24,8 +24,15 @@
 			</a>
 			<nav class="site-nav" aria-label="Main navigation">
 				<a href="/" class={{ active: path === '/' || path.startsWith('/recipes/') }}>Recipes</a>
-				<a href="/upload" class={{ active: path.startsWith('/upload') }}>Upload</a>
-				<a href="/activity" class={{ active: path.startsWith('/activity') }}>Activity</a>
+				{#if data.user}
+					<a href="/upload" class={{ active: path.startsWith('/upload') }}>Upload</a>
+					<a href="/activity" class={{ active: path.startsWith('/activity') }}>Activity</a>
+					<a href="/logout" data-sveltekit-reload>Sign out</a>
+				{:else}
+					<a href={`/login?next=${encodeURIComponent(path)}`} data-sveltekit-reload>
+						Family sign in
+					</a>
+				{/if}
 			</nav>
 		</div>
 	</header>

@@ -1,7 +1,7 @@
 import { getEnv, getJobCounts, listAuthors, listRecipes, searchRecipes } from '#lib/server/db';
 import type { PageServerLoad } from './$types';
 
-export const load: PageServerLoad = async ({ url }) => {
+export const load: PageServerLoad = async ({ url, locals }) => {
 	const env = getEnv();
 	const query = (url.searchParams.get('q') ?? '').trim();
 	const author = (url.searchParams.get('author') ?? '').trim();
@@ -10,7 +10,7 @@ export const load: PageServerLoad = async ({ url }) => {
 		: listRecipes(env, author || undefined);
 	const [recipes, jobCounts, authors] = await Promise.all([
 		recipesPromise,
-		getJobCounts(env),
+		locals.user ? getJobCounts(env) : Promise.resolve(null),
 		listAuthors(env)
 	]);
 
