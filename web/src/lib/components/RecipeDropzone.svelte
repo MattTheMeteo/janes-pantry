@@ -78,8 +78,14 @@
 		enctype="multipart/form-data"
 		{@attach enhance(() => {
 			submitting = true;
-			return async ({ update }) => {
+			notice = '';
+			return async ({ result, update }) => {
 				submitting = false;
+				if (result.type === 'failure' && typeof result.data?.error === 'string') {
+					notice = result.data.error;
+				} else if (result.type === 'error') {
+					notice = 'Upload failed. Please try again.';
+				}
 				await update();
 			};
 		})}
@@ -149,8 +155,14 @@
 		enctype="multipart/form-data"
 		{@attach enhance(() => {
 			submitting = true;
-			return async ({ update }) => {
+			notice = '';
+			return async ({ result, update }) => {
 				submitting = false;
+				if (result.type === 'failure' && typeof result.data?.error === 'string') {
+					notice = result.data.error;
+				} else if (result.type === 'error') {
+					notice = 'Upload failed. Please try again.';
+				}
 				await update();
 			};
 		})}

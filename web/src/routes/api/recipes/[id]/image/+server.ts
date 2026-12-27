@@ -27,8 +27,16 @@ export const GET: RequestHandler = async ({ params, request }) => {
 
 	const headers = new Headers();
 	object.writeHttpMetadata(headers);
+	const rawType = headers.get('content-type')?.toLowerCase() ?? '';
+	if (!rawType.startsWith('image/') && rawType !== 'application/pdf') {
+		headers.set('content-type', 'application/octet-stream');
+	} else if (rawType.includes('svg')) {
+		headers.set('content-type', 'application/octet-stream');
+	}
 	headers.set('etag', object.httpEtag);
 	headers.set('cache-control', 'private, max-age=3600');
+	headers.set('x-content-type-options', 'nosniff');
+	headers.set('content-security-policy', "default-src 'none'; sandbox");
 
 	return new Response(object.body, { headers });
 };

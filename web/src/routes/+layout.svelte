@@ -2,11 +2,31 @@
 	import '../app.css';
 	import favicon from '#lib/assets/favicon.svg';
 	import FlowerMark from '#lib/components/FlowerMark.svelte';
+	import { getClerk } from '#lib/clerk';
 	import { page } from '$app/state';
 	import type { LayoutProps } from './$types';
 
 	let { children, data }: LayoutProps = $props();
 	let path = $derived(page.url.pathname);
+
+	function mountUserButton(node: HTMLDivElement) {
+		if (!data.clerkPublishableKey) return;
+		let active = true;
+		let mountedClerk: Awaited<ReturnType<typeof getClerk>> | null = null;
+
+		void getClerk(data.clerkPublishableKey).then((clerk) => {
+			if (!active) return;
+			mountedClerk = clerk;
+			clerk.mountUserButton(node);
+		});
+
+		return () => {
+			active = false;
+			if (mountedClerk) {
+				mountedClerk.unmountUserButton(node);
+			}
+		};
+	}
 </script>
 
 <svelte:head>
@@ -27,11 +47,12 @@
 				{#if data.user}
 					<a href="/upload" class={{ active: path.startsWith('/upload') }}>Upload</a>
 					<a href="/activity" class={{ active: path.startsWith('/activity') }}>Activity</a>
-					<a href="/logout" data-sveltekit-reload>Sign out</a>
+					<a href="/manage" class={{ active: path.startsWith('/manage') }}>Manage</a>
+					{#if data.clerkPublishableKey}
+						<div class="clerk-user-slot" {@attach mountUserButton}></div>
+					{/if}
 				{:else}
-					<a href={`/login?next=${encodeURIComponent(path)}`} data-sveltekit-reload>
-						Family sign in
-					</a>
+					<a href={`/login?next=${encodeURIComponent(path)}`}>Family sign in</a>
 				{/if}
 			</nav>
 		</div>
@@ -53,3 +74,12 @@
 		</div>
 	</footer>
 </div>
+
+<style>
+	.clerk-user-slot {
+		display: inline-flex;
+		align-items: center;
+		min-width: 32px;
+		min-height: 32px;
+	}
+</style>

@@ -7,11 +7,11 @@
 	let pendingJobs = $derived(
 		data.jobCounts ? data.jobCounts.queued + data.jobCounts.processing : 0
 	);
-	let searchValue = $state('');
+	let searchValue = $derived(data.query);
 	let debounceTimer: ReturnType<typeof setTimeout> | undefined;
 
 	$effect(() => {
-		searchValue = data.query;
+		return () => clearTimeout(debounceTimer);
 	});
 
 	function buildFilterUrl(q: string, author: string): string {

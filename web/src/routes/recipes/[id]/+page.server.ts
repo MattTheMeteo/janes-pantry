@@ -1,6 +1,7 @@
 import { error, fail, redirect } from '@sveltejs/kit';
 import {
 	addRecipeComment,
+	deleteRecipeComment,
 	getEnv,
 	getRecipe,
 	listRecipeComments,
@@ -32,7 +33,7 @@ export const load: PageServerLoad = async ({ params, url, locals }) => {
 };
 
 export const actions: Actions = {
-	default: async ({ request, params, locals }) => {
+	comment: async ({ request, params, locals }) => {
 		const formData = await request.formData();
 		const commentAuthor = String(formData.get('commentAuthor') ?? '');
 		const commentBody = String(formData.get('commentBody') ?? '');
@@ -57,5 +58,19 @@ export const actions: Actions = {
 		}
 
 		throw redirect(303, `/recipes/${params.id}?commented=1#comments`);
+	},
+
+	deleteComment: async ({ request, params, locals }) => {
+		if (!locals.user) {
+			return fail(401, { error: 'Family sign-in is required to delete comments.' });
+		}
+		const formData = await request.formData();
+		const commentId = String(formData.get('commentId') ?? '').trim();
+		if (!commentId) {
+			return fail(400, { error: 'Missing comment ID.' });
+		}
+		const env = getEnv();
+		await deleteRecipeComment(env, params.id, commentId);
+		throw redirect(303, `/recipes/${params.id}#comments`);
 	}
 };

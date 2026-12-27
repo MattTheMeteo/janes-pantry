@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { enhance } from '$app/forms';
 	import { filterVisibleBlocks } from '#lib/recipes';
 	import type { PageProps } from './$types';
@@ -37,32 +38,48 @@
 		});
 	}
 
-	let title = $state('');
-	let author = $state('');
-	let editorName = $state('');
-	let blocks = $state<EditableBlock[]>([]);
+	function toEditableBlocksFromForm(
+		sourceBlocks: Array<{ label: string; order: number | null; box: number[]; text: string }>
+	): EditableBlock[] {
+		return sourceBlocks.map((block) => ({
+			id: nextBlockId++,
+			label: block.label,
+			order: block.order,
+			box: block.box,
+			text: block.text
+		}));
+	}
+
+	let title = $derived(form?.title ?? recipe.title);
+	let author = $derived(form?.author ?? recipe.author);
+	let editorName = $derived(form?.editorName ?? data.defaultUserName ?? '');
+	let blocks = $derived.by(() => {
+		const initial =
+			form?.blocks && form.blocks.length > 0
+				? toEditableBlocksFromForm(form.blocks)
+				: toEditableBlocks(recipe);
+		const list = $state(initial);
+		return list;
+	});
 	let saving = $state(false);
-	let activeBox = $state<number[] | null>(null);
+	let deleting = $state(false);
+	let confirmDelete = $state(false);
+	let activeBox = $derived.by(() => {
+		void recipe.id;
+		return null as number[] | null;
+	});
 	let imgNaturalWidth = $state(0);
 	let imgNaturalHeight = $state(0);
 
 	$effect(() => {
-		title = recipe.title;
-		author = recipe.author;
-		blocks = toEditableBlocks(recipe);
-		activeBox = null;
-	});
-
-	$effect(() => {
+		if (untrack(() => editorName)) return;
 		try {
 			const saved = localStorage.getItem(NAME_STORAGE_KEY);
-			if (!editorName) {
-				editorName = saved || data.defaultUserName || '';
+			if (saved) {
+				editorName = saved;
 			}
 		} catch {
-			if (!editorName && data.defaultUserName) {
-				editorName = data.defaultUserName;
-			}
+			// Ignore storage errors.
 		}
 	});
 
@@ -149,6 +166,7 @@
 		<form
 			class="editor"
 			method="POST"
+			action="?/save"
 			{@attach enhance(() => {
 				saving = true;
 				try {
@@ -243,6 +261,50 @@
 			</div>
 		</form>
 	</div>
+
+	<section class="danger-zone" aria-labelledby="danger-zone-title">
+		<div>
+			<h2 id="danger-zone-title">Delete this recipe</h2>
+			<p>
+				Permanently remove this recipe, its edit history, and its comments from the recipe box.
+			</p>
+		</div>
+		{#if confirmDelete}
+			<div class="danger-confirm">
+				<button
+					class="btn secondary small"
+					type="button"
+					disabled={deleting}
+					onclick={() => (confirmDelete = false)}
+				>
+					Cancel
+				</button>
+				<form
+					method="POST"
+					action="?/delete"
+					{@attach enhance(() => {
+						deleting = true;
+						return async ({ update }) => {
+							deleting = false;
+							await update();
+						};
+					})}
+				>
+					<button class="btn danger small" type="submit" disabled={deleting}>
+						{deleting ? 'Deleting…' : 'Yes, delete recipe'}
+					</button>
+				</form>
+			</div>
+		{:else}
+			<button
+				class="remove"
+				type="button"
+				onclick={() => (confirmDelete = true)}
+			>
+				Delete recipe
+			</button>
+		{/if}
+	</section>
 </div>
 
 <style>
@@ -488,6 +550,46 @@
 		gap: 10px;
 		padding-top: 14px;
 		border-top: 1px solid var(--line);
+	}
+
+	.danger-zone {
+		margin-top: 10px;
+		padding: 18px 20px;
+		background: var(--card);
+		border: 1px solid rgba(156, 62, 79, 0.3);
+		border-left: 4px solid var(--red);
+		border-radius: 3px;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 18px;
+		flex-wrap: wrap;
+	}
+
+	.danger-zone h2 {
+		font-family: var(--display);
+		font-size: 20px;
+		font-weight: 500;
+		margin: 0 0 3px;
+		color: var(--red);
+	}
+
+	.danger-zone p {
+		margin: 0;
+		font-size: 13px;
+		color: var(--muted);
+	}
+
+	.danger-confirm {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+	}
+
+	.btn.danger {
+		background: var(--red);
+		border-color: var(--red);
+		color: #fff;
 	}
 
 	@media (max-width: 900px) {

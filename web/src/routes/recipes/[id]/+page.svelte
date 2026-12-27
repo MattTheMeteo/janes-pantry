@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { enhance } from '$app/forms';
 	import { filterVisibleBlocks, formatDate } from '#lib/recipes';
 	import type { PageProps } from './$types';
@@ -40,19 +41,22 @@
 
 	$effect(() => {
 		wakeLockSupported = typeof navigator !== 'undefined' && 'wakeLock' in navigator;
-		try {
-			const saved = localStorage.getItem(NAME_STORAGE_KEY);
-			if (!commentAuthor) {
-				commentAuthor = saved || data.defaultUserName || '';
-			}
-		} catch {
-			if (!commentAuthor && data.defaultUserName) {
-				commentAuthor = data.defaultUserName;
-			}
-		}
 		return () => {
 			void releaseWakeLock();
 		};
+	});
+
+	$effect(() => {
+		const defaultName = data.defaultUserName;
+		if (untrack(() => commentAuthor)) return;
+		try {
+			const saved = localStorage.getItem(NAME_STORAGE_KEY);
+			commentAuthor = saved || defaultName || '';
+		} catch {
+			if (defaultName) {
+				commentAuthor = defaultName;
+			}
+		}
 	});
 
 	async function toggleWakeLock() {
@@ -268,7 +272,29 @@
 							<li class="comment-card">
 								<div class="comment-meta">
 									<strong>{comment.author}</strong>
-									<span>{formatDate(comment.created_at)}</span>
+									<div class="comment-meta-right">
+										<span>{formatDate(comment.created_at)}</span>
+										{#if data.user}
+											<form
+												method="POST"
+												action="?/deleteComment"
+												{@attach enhance(() => {
+													return async ({ update }) => {
+														await update();
+													};
+												})}
+											>
+												<input type="hidden" name="commentId" value={comment.id} />
+												<button
+													class="comment-delete"
+													type="submit"
+													aria-label={`Delete comment by ${comment.author}`}
+												>
+													Delete
+												</button>
+											</form>
+										{/if}
+									</div>
 								</div>
 								<p>{comment.body}</p>
 							</li>
@@ -281,6 +307,7 @@
 				<form
 					class="comment-form"
 					method="POST"
+					action="?/comment"
 					{@attach enhance(() => {
 						postingComment = true;
 						rememberName(commentAuthor);
@@ -330,7 +357,6 @@
 					<a
 						class="btn secondary small"
 						href={`/login?next=${encodeURIComponent(`/recipes/${recipe.id}`)}`}
-						data-sveltekit-reload
 					>
 						Family sign in
 					</a>
@@ -739,6 +765,27 @@
 	.comment-meta strong {
 		color: var(--ink);
 		font-size: 13px;
+	}
+
+	.comment-meta-right {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+	}
+
+	.comment-delete {
+		border: 0;
+		background: transparent;
+		color: var(--red);
+		font-size: 12px;
+		font-weight: 700;
+		padding: 2px 4px;
+		cursor: pointer;
+		text-decoration: underline;
+	}
+
+	.comment-delete:hover {
+		opacity: 0.78;
 	}
 
 	.comment-card p {

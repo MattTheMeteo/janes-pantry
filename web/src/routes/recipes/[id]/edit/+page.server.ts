@@ -1,10 +1,19 @@
 import { error, fail, redirect } from '@sveltejs/kit';
-import { getEnv, getRecipe, updateRecipe, type RecipeEditBlock } from '#lib/server/db';
+import {
+	deleteRecipe,
+	getEnv,
+	getRecipe,
+	updateRecipe,
+	type RecipeEditBlock
+} from '#lib/server/db';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ params, locals }) => {
 	if (!locals.user) {
-		throw redirect(303, `/login?next=/recipes/${params.id}/edit`);
+		throw redirect(
+			303,
+			`/login?next=${encodeURIComponent(`/recipes/${params.id}/edit`)}`
+		);
 	}
 	const env = getEnv();
 	const recipe = await getRecipe(env, params.id);
@@ -39,7 +48,7 @@ function parseOrder(raw: string): number | null {
 }
 
 export const actions: Actions = {
-	default: async ({ request, params, locals }) => {
+	save: async ({ request, params, locals }) => {
 		const formData = await request.formData();
 		const title = String(formData.get('title') ?? '');
 		const author = String(formData.get('author') ?? '');
@@ -94,5 +103,17 @@ export const actions: Actions = {
 		}
 
 		throw redirect(303, `/recipes/${params.id}?saved=1`);
+	},
+
+	delete: async ({ params, locals }) => {
+		if (!locals.user) {
+			return fail(401, { error: 'Family sign-in is required to delete recipes.' });
+		}
+		const env = getEnv();
+		const deleted = await deleteRecipe(env, params.id);
+		if (!deleted) {
+			return fail(404, { error: 'Recipe not found.' });
+		}
+		throw redirect(303, '/');
 	}
 };

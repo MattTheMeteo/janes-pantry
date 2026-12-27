@@ -1,9 +1,10 @@
 <script lang="ts">
+	import { enhance } from '$app/forms';
 	import { invalidateAll } from '$app/navigation';
 	import { formatRelativeTime } from '#lib/recipes';
 	import type { PageProps } from './$types';
 
-	let { data }: PageProps = $props();
+	let { data, form }: PageProps = $props();
 	let active = $derived(
 		data.jobs.filter((job) => job.status === 'queued' || job.status === 'processing').length
 	);
@@ -53,6 +54,12 @@
 			Added {data.uploaded} file{data.uploaded === 1 ? '' : 's'} to the queue. It will be read
 			when the reader is running.
 		</div>
+	{/if}
+	{#if form?.message}
+		<div class="queued-note" role="status">{form.message}</div>
+	{/if}
+	{#if form?.error}
+		<div class="notice" role="alert">{form.error}</div>
 	{/if}
 
 	<div class="ledger-strip">
@@ -129,11 +136,39 @@
 							<td><span class="status-pill {job.status}">{job.status}</span></td>
 							<td class="when" title={job.created_at ?? undefined}>{formatRelativeTime(job.created_at)}</td>
 							<td class="job-action">
-								{#if job.status === 'done' && job.recipe_id}
-									<a class="open-link" href={`/recipes/${job.recipe_id}`}>Open recipe</a>
-								{:else}
-									<span class="dash">—</span>
-								{/if}
+								<div class="job-actions-row">
+									{#if job.status === 'done' && job.recipe_id}
+										<a class="open-link" href={`/recipes/${job.recipe_id}`}>Open recipe</a>
+									{/if}
+									{#if job.status === 'failed' || job.status === 'processing'}
+										<form
+											method="POST"
+											action="?/retry"
+											{@attach enhance(() => {
+												return async ({ update }) => {
+													await update();
+												};
+											})}
+										>
+											<input type="hidden" name="jobId" value={job.id} />
+											<button class="action-link" type="submit">Retry</button>
+										</form>
+									{/if}
+									{#if job.status !== 'processing'}
+										<form
+											method="POST"
+											action="?/delete"
+											{@attach enhance(() => {
+												return async ({ update }) => {
+													await update();
+												};
+											})}
+										>
+											<input type="hidden" name="jobId" value={job.id} />
+											<button class="action-link danger" type="submit">Remove</button>
+										</form>
+									{/if}
+								</div>
 							</td>
 						</tr>
 					{/each}
@@ -339,6 +374,29 @@
 
 	.job-action {
 		text-align: right;
+	}
+
+	.job-actions-row {
+		display: inline-flex;
+		align-items: center;
+		justify-content: flex-end;
+		gap: 12px;
+	}
+
+	.action-link {
+		min-height: 36px;
+		border: 0;
+		background: transparent;
+		color: var(--violet);
+		font-size: 12px;
+		font-weight: 700;
+		padding: 4px 2px;
+		cursor: pointer;
+		text-decoration: underline;
+	}
+
+	.action-link.danger {
+		color: var(--red);
 	}
 
 	.open-link {

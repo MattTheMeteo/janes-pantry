@@ -1,3 +1,7 @@
 # Shared secret used by the local OCR worker when calling /api/worker/*.
 # Copy this file to .dev.vars for local development.
 WORKER_TOKEN=change-me-to-a-long-random-string
+
+# Clerk Development API keys (from dashboard.clerk.com -> API keys, or `npx clerk env pull`)
+CLERK_PUBLISHABLE_KEY=pk_test_...
+CLERK_SECRET_KEY=sk_test_...
