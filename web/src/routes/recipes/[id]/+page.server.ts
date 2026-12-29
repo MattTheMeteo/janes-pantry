@@ -16,13 +16,15 @@ export const load: PageServerLoad = async ({ params, url, locals }) => {
 	if (!recipe) {
 		error(404, 'Recipe not found');
 	}
+	const signedIn = Boolean(locals.user);
 	const [edits, comments, siblings] = await Promise.all([
-		listRecipeEdits(env, recipe.id),
-		listRecipeComments(env, recipe.id),
+		signedIn ? listRecipeEdits(env, recipe.id) : Promise.resolve([]),
+		signedIn ? listRecipeComments(env, recipe.id) : Promise.resolve([]),
 		listSiblingPages(env, recipe.original_key)
 	]);
+	const publicRecipe = signedIn ? recipe : { ...recipe, source_filename: '' };
 	return {
-		recipe,
+		recipe: publicRecipe,
 		edits,
 		comments,
 		siblings,
@@ -48,7 +50,7 @@ export const actions: Actions = {
 
 		const env = getEnv();
 		try {
-			await addRecipeComment(env, params.id, commentAuthor, commentBody);
+			await addRecipeComment(env, params.id, commentAuthor, commentBody, locals.user.id);
 		} catch (err) {
 			return fail(400, {
 				error: err instanceof Error ? err.message : 'Could not add comment.',
@@ -57,7 +59,7 @@ export const actions: Actions = {
 			});
 		}
 
-		throw redirect(303, `/recipes/${params.id}?commented=1#comments`);
+		throw redirect(303, `/recipes/${encodeURIComponent(params.id)}?commented=1#comments`);
 	},
 
 	deleteComment: async ({ request, params, locals }) => {
@@ -70,7 +72,13 @@ export const actions: Actions = {
 			return fail(400, { error: 'Missing comment ID.' });
 		}
 		const env = getEnv();
-		await deleteRecipeComment(env, params.id, commentId);
-		throw redirect(303, `/recipes/${params.id}#comments`);
+		const deleted = await deleteRecipeComment(env, params.id, commentId, {
+			userId: locals.user.id,
+			isAdmin: locals.user.isAdmin
+		});
+		if (!deleted) {
+			return fail(403, { commentError: 'You can only delete your own comments.' });
+		}
+		throw redirect(303, `/recipes/${encodeURIComponent(params.id)}#comments`);
 	}
 };

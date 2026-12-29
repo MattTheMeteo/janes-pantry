@@ -49,6 +49,8 @@ def open_ocr_database(db_path: Path) -> Generator[sqlite3.Connection]:
     conn = sqlite3.connect(db_path)
     try:
         conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA busy_timeout = 5000")
         _create_database_schema(conn)
         yield conn
     finally:
@@ -63,10 +65,14 @@ def _normalize_blocks(
     ]
 
 
+def _canonical_input_path(input_path: str | Path) -> str:
+    return str(input_path.resolve()) if isinstance(input_path, Path) else input_path
+
+
 def save_ocr_result_to_conn(
     conn: sqlite3.Connection,
     *,
-    input_path: str,
+    input_path: str | Path,
     page_number: int,
     page_count: int,
     output_prefix: str,
@@ -74,13 +80,14 @@ def save_ocr_result_to_conn(
     markdown: str,
 ) -> None:
     """Insert or update one page's OCR result on an open SQLite connection."""
+    canonical_path = _canonical_input_path(input_path)
     normalized = _normalize_blocks(lines)
     text = "\n".join(str(line.get("text", "")) for line in normalized)
     lines_json = json.dumps(normalized, ensure_ascii=False)
     created_at = datetime.now(UTC).isoformat(timespec="seconds")
 
     with conn:
-        conn.execute(
+        row = conn.execute(
             """
             INSERT INTO ocr_pages (
                 input_path, page_number, page_count, output_prefix,
@@ -94,9 +101,10 @@ def save_ocr_result_to_conn(
                 markdown = excluded.markdown,
                 lines_json = excluded.lines_json,
                 created_at = excluded.created_at
+            RETURNING id
             """,
             (
-                input_path,
+                canonical_path,
                 page_number,
                 page_count,
                 output_prefix,
@@ -105,12 +113,9 @@ def save_ocr_result_to_conn(
                 lines_json,
                 created_at,
             ),
-        )
-        row = conn.execute(
-            "SELECT id FROM ocr_pages WHERE input_path = ? AND page_number = ?",
-            (input_path, page_number),
         ).fetchone()
-        assert row is not None
+        if row is None:
+            raise RuntimeError("SQLite did not return an id for the saved OCR page")
         page_id = int(row[0])
         conn.execute("DELETE FROM ocr_blocks WHERE page_id = ?", (page_id,))
         conn.executemany(
@@ -132,12 +137,26 @@ def save_ocr_result_to_conn(
                 for block_index, line in enumerate(normalized)
             ],
         )
+        conn.execute(
+            """
+            DELETE FROM ocr_blocks
+            WHERE page_id IN (
+                SELECT id FROM ocr_pages
+                WHERE input_path = ? AND page_number > ?
+            )
+            """,
+            (canonical_path, page_number),
+        )
+        conn.execute(
+            "DELETE FROM ocr_pages WHERE input_path = ? AND page_number > ?",
+            (canonical_path, page_number),
+        )
 
 
 def save_ocr_result(
     db_path: Path,
     *,
-    input_path: str,
+    input_path: str | Path,
     page_number: int,
     page_count: int,
     output_prefix: str,

@@ -10,7 +10,7 @@ requires-python = ">=3.13"
 dependencies = [
     "httpx>=0.28.0",
     "numpy>=2.3.5",
-    "paddleocr[all]>=3.8.0",
+    "paddleocr[all]>=3.8.0,<3.9.0",
     "paddlepaddle-gpu==3.4.0",
     "pillow>=13.0.0",
     "pillow-heif>=1.9.0",

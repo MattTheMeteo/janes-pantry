@@ -23,13 +23,31 @@
 
 	let commentAuthor = $state('');
 	let commentBody = $state('');
+	let confirmDeleteCommentId = $state<string | null>(null);
 	let postingComment = $state(false);
 	let checkedBlocks = $state<Record<number, boolean>>({});
 	let lightboxOpen = $state(false);
+	let lightboxDialog: HTMLDialogElement | null = $state(null);
+	let lightboxTrigger: HTMLButtonElement | null = $state(null);
 	let rotation = $state(0);
 	let wakeLockActive = $state(false);
+	let wakeLockEnabled = $state(false);
 	let wakeLockSupported = $state(false);
 	let wakeLockSentinel: WakeLockSentinel | null = null;
+
+	let formFields = $derived(
+		form && typeof form === 'object' ? (form as Record<string, unknown>) : null
+	);
+	let formError = $derived(typeof formFields?.error === 'string' ? formFields.error : '');
+	let formCommentError = $derived(
+		typeof formFields?.commentError === 'string' ? formFields.commentError : ''
+	);
+	let formCommentAuthor = $derived(
+		typeof formFields?.commentAuthor === 'string' ? formFields.commentAuthor : null
+	);
+	let formCommentBody = $derived(
+		typeof formFields?.commentBody === 'string' ? formFields.commentBody : null
+	);
 
 	$effect(() => {
 		// Reset per-recipe ephemeral state when navigating between recipes.
@@ -37,11 +55,14 @@
 		checkedBlocks = {};
 		lightboxOpen = false;
 		rotation = 0;
+		commentBody = '';
+		confirmDeleteCommentId = null;
 	});
 
 	$effect(() => {
 		wakeLockSupported = typeof navigator !== 'undefined' && 'wakeLock' in navigator;
 		return () => {
+			wakeLockEnabled = false;
 			void releaseWakeLock();
 		};
 	});
@@ -59,34 +80,105 @@
 		}
 	});
 
-	async function toggleWakeLock() {
-		if (wakeLockActive) {
-			await releaseWakeLock();
-			return;
+	$effect(() => {
+		// Restore a failed comment submission, work with or without JS.
+		if (formCommentAuthor !== null) {
+			commentAuthor = formCommentAuthor;
 		}
+		if (formCommentBody !== null) {
+			commentBody = formCommentBody;
+		}
+	});
+
+	async function acquireWakeLock() {
+		if (!wakeLockSupported) return;
 		try {
-			wakeLockSentinel = await navigator.wakeLock.request('screen');
+			const sentinel = await navigator.wakeLock.request('screen');
+			if (!wakeLockEnabled) {
+				await sentinel.release();
+				return;
+			}
+			wakeLockSentinel = sentinel;
 			wakeLockActive = true;
-			wakeLockSentinel.addEventListener('release', () => {
-				wakeLockActive = false;
-				wakeLockSentinel = null;
+			sentinel.addEventListener('release', () => {
+				if (wakeLockSentinel === sentinel) {
+					wakeLockSentinel = null;
+					wakeLockActive = false;
+				}
 			});
 		} catch {
 			wakeLockActive = false;
 		}
 	}
 
+	async function toggleWakeLock() {
+		if (wakeLockEnabled) {
+			wakeLockEnabled = false;
+			await releaseWakeLock();
+			return;
+		}
+		wakeLockEnabled = true;
+		await acquireWakeLock();
+	}
+
 	async function releaseWakeLock() {
-		if (wakeLockSentinel) {
+		const sentinel = wakeLockSentinel;
+		wakeLockSentinel = null;
+		if (sentinel) {
 			try {
-				await wakeLockSentinel.release();
+				await sentinel.release();
 			} catch {
 				// Ignore release errors when tab is already hidden.
 			}
-			wakeLockSentinel = null;
 		}
 		wakeLockActive = false;
 	}
+
+	async function handleVisibilityChange() {
+		if (document.visibilityState === 'visible' && wakeLockEnabled && !wakeLockActive) {
+			await acquireWakeLock();
+		}
+	}
+
+	function openLightbox() {
+		lightboxOpen = true;
+	}
+
+	function closeLightbox() {
+		lightboxOpen = false;
+	}
+
+	function onLightboxClick(event: MouseEvent) {
+		if (event.target === lightboxDialog) {
+			closeLightbox();
+		}
+	}
+
+	$effect(() => {
+		const dialog = lightboxDialog;
+		if (!dialog) return;
+		if (lightboxOpen) {
+			if (!dialog.open) {
+				dialog.showModal();
+				dialog.querySelector<HTMLButtonElement>('.lightbox-close')?.focus();
+			}
+		} else if (dialog.open) {
+			dialog.close();
+		}
+	});
+
+	$effect(() => {
+		if (!lightboxOpen) return;
+		const previousOverflow = document.body.style.overflow;
+		document.body.style.overflow = 'hidden';
+		return () => {
+			document.body.style.overflow = previousOverflow;
+			const trigger = lightboxTrigger;
+			if (trigger?.isConnected) {
+				trigger.focus();
+			}
+		};
+	});
 
 	function toggleBlock(blockIndex: number) {
 		checkedBlocks = {
@@ -104,15 +196,9 @@
 			// Ignore storage quota / privacy mode errors.
 		}
 	}
-
-	function onKeydown(event: KeyboardEvent) {
-		if (event.key === 'Escape' && lightboxOpen) {
-			lightboxOpen = false;
-		}
-	}
 </script>
 
-<svelte:window onkeydown={onKeydown} />
+<svelte:document onvisibilitychange={handleVisibilityChange} />
 
 <svelte:head>
 	<title>{recipe.title} · Jane's Pantry</title>
@@ -124,12 +210,12 @@
 		<div class="actions">
 			{#if wakeLockSupported}
 				<button
-					class={{ btn: true, secondary: !wakeLockActive, small: true }}
+					class={{ btn: true, secondary: !wakeLockEnabled, small: true }}
 					type="button"
-					aria-pressed={wakeLockActive}
+					aria-pressed={wakeLockEnabled}
 					onclick={toggleWakeLock}
 				>
-					{wakeLockActive ? 'Screen awake ✓' : 'Keep screen awake'}
+					{wakeLockEnabled ? 'Screen awake ✓' : 'Keep screen awake'}
 				</button>
 			{/if}
 			<button class="btn secondary small" type="button" onclick={() => window.print()}>
@@ -176,7 +262,8 @@
 			<button
 				class="image-trigger"
 				type="button"
-				onclick={() => (lightboxOpen = true)}
+				bind:this={lightboxTrigger}
+				onclick={openLightbox}
 				aria-label="Inspect original recipe card full size"
 			>
 				<img
@@ -186,7 +273,9 @@
 				<span class="zoom-hint">Click to zoom & rotate</span>
 			</button>
 			<figcaption>
-				<span>{recipe.source_filename}</span>
+				{#if data.user && recipe.source_filename}
+					<span class="source-name">{recipe.source_filename}</span>
+				{/if}
 				<span>
 					{recipe.source_page_count > 1
 						? `Page ${recipe.source_page_number} of ${recipe.source_page_count}`
@@ -199,11 +288,9 @@
 			<h1>{recipe.title}</h1>
 			<p class="byline">
 				Recipe by <strong>{recipe.author}</strong>
-				{#if edits.length > 0}
+				{#if data.user && edits.length > 0}
 					<span class="byline-dot" aria-hidden="true">·</span>
-					Last edited by <strong>{edits[0].editor_name}</strong> on {formatDate(
-						edits[0].edited_at
-					)}
+					Last edited by <strong>{edits[0].editor_name}</strong> on {formatDate(edits[0].edited_at)}
 				{/if}
 			</p>
 
@@ -220,7 +307,11 @@
 						{:else}
 							<button
 								type="button"
-								class={{ 'block-text': true, 'block-checkable': true, checked: !!checkedBlocks[block.block_index] }}
+								class={{
+									'block-text': true,
+									'block-checkable': true,
+									checked: !!checkedBlocks[block.block_index]
+								}}
 								aria-pressed={!!checkedBlocks[block.block_index]}
 								onclick={() => toggleBlock(block.block_index)}
 							>
@@ -234,7 +325,7 @@
 				</div>
 			{/if}
 
-			{#if edits.length > 1}
+			{#if data.user && edits.length > 1}
 				<details class="edit-history no-print">
 					<summary>Edit history ({edits.length})</summary>
 					<ol>
@@ -250,60 +341,87 @@
 		</article>
 	</div>
 
-	<section id="comments" class="comments-section no-print" aria-labelledby="comments-title">
-		<div class="comments-heading">
-			<h2 id="comments-title">Comments</h2>
-			<p>
-				{comments.length === 0
-					? 'No comments yet.'
-					: `${comments.length} comment${comments.length === 1 ? '' : 's'}`}
-			</p>
-		</div>
-
-		<div class="comments-layout">
-			<div class="comments-list">
-				{#if comments.length === 0}
-					<div class="comments-empty">
-						<p>No notes yet. Leave the first comment for this recipe.</p>
-					</div>
-				{:else}
-					<ol class="comment-list">
-						{#each comments as comment (comment.id)}
-							<li class="comment-card">
-								<div class="comment-meta">
-									<strong>{comment.author}</strong>
-									<div class="comment-meta-right">
-										<span>{formatDate(comment.created_at)}</span>
-										{#if data.user}
-											<form
-												method="POST"
-												action="?/deleteComment"
-												{@attach enhance(() => {
-													return async ({ update }) => {
-														await update();
-													};
-												})}
-											>
-												<input type="hidden" name="commentId" value={comment.id} />
-												<button
-													class="comment-delete"
-													type="submit"
-													aria-label={`Delete comment by ${comment.author}`}
-												>
-													Delete
-												</button>
-											</form>
-										{/if}
-									</div>
-								</div>
-								<p>{comment.body}</p>
-							</li>
-						{/each}
-					</ol>
-				{/if}
+	<section id="comments" class="comments-section no-print" aria-label="Comments">
+		{#if data.user}
+			<div class="comments-heading">
+				<h2 id="comments-title">Comments</h2>
+				<p>
+					{comments.length === 0
+						? 'No comments yet.'
+						: `${comments.length} comment${comments.length === 1 ? '' : 's'}`}
+				</p>
 			</div>
 
-			{#if data.user}
+			{#if formCommentError}
+				<div class="notice" role="alert">{formCommentError}</div>
+			{/if}
+
+			<div class="comments-layout">
+				<div class="comments-list">
+					{#if comments.length === 0}
+						<div class="comments-empty">
+							<p>No notes yet. Leave the first comment for this recipe.</p>
+						</div>
+					{:else}
+						<ol class="comment-list">
+							{#each comments as comment (comment.id)}
+								<li class="comment-card">
+									<div class="comment-meta">
+										<strong>{comment.author}</strong>
+										<div class="comment-meta-right">
+											<span>{formatDate(comment.created_at)}</span>
+											{#if
+												data.user.isAdmin || (comment.user_id && comment.user_id === data.user.id)
+											}
+												{#if confirmDeleteCommentId === comment.id}
+													<div class="comment-confirm">
+														<form
+															method="POST"
+															action="?/deleteComment"
+															{@attach enhance(() => {
+																return async ({ update }) => {
+																	confirmDeleteCommentId = null;
+																	await update();
+																};
+															})}
+														>
+															<input type="hidden" name="commentId" value={comment.id} />
+															<button
+																class="comment-delete"
+																type="submit"
+																aria-label={`Confirm deleting comment by ${comment.author}`}
+															>
+																Confirm
+															</button>
+														</form>
+														<button
+															class="comment-delete comment-delete-cancel"
+															type="button"
+															onclick={() => (confirmDeleteCommentId = null)}
+														>
+															Cancel
+														</button>
+													</div>
+												{:else}
+													<button
+														class="comment-delete"
+														type="button"
+														aria-label={`Delete comment by ${comment.author}`}
+														onclick={() => (confirmDeleteCommentId = comment.id)}
+													>
+														Delete?
+													</button>
+												{/if}
+											{/if}
+										</div>
+									</div>
+									<p>{comment.body}</p>
+								</li>
+							{/each}
+						</ol>
+					{/if}
+				</div>
+
 				<form
 					class="comment-form"
 					method="POST"
@@ -320,8 +438,8 @@
 						};
 					})}
 				>
-					{#if form?.error}
-						<div class="notice" role="alert">{form.error}</div>
+					{#if formError}
+						<div class="notice" role="alert">{formError}</div>
 					{/if}
 					<h3>Leave a comment</h3>
 					<label class="comment-field">
@@ -350,53 +468,49 @@
 						{postingComment ? 'Posting…' : 'Post comment'}
 					</button>
 				</form>
-			{:else}
-				<div class="comment-signin">
-					<h3>Family notes</h3>
-					<p>Sign in with a family email to leave a comment or proofread this recipe.</p>
-					<a
-						class="btn secondary small"
-						href={`/login?next=${encodeURIComponent(`/recipes/${recipe.id}`)}`}
-					>
-						Family sign in
-					</a>
-				</div>
-			{/if}
-		</div>
+			</div>
+		{:else}
+			<p class="comments-signin">
+				<a href={`/login?next=${encodeURIComponent(`/recipes/${recipe.id}`)}`}>
+					Sign in to view family notes and comments
+				</a>
+			</p>
+		{/if}
 	</section>
 </div>
 
-{#if lightboxOpen}
-	<div
-		class="lightbox no-print"
-		role="dialog"
-		aria-modal="true"
-		aria-label={`Original recipe card for ${recipe.title}`}
-	>
-		<div class="lightbox-bar">
+<dialog
+	bind:this={lightboxDialog}
+	class="lightbox no-print"
+	aria-label={`Original recipe card for ${recipe.title}`}
+	onclose={closeLightbox}
+	onclick={onLightboxClick}
+>
+	<div class="lightbox-bar">
+		{#if data.user && recipe.source_filename}
 			<span>{recipe.source_filename}</span>
-			<div class="lightbox-controls">
-				<button
-					class="btn secondary small"
-					type="button"
-					onclick={() => (rotation = (rotation + 90) % 360)}
-				>
-					Rotate 90°
-				</button>
-				<button class="btn small" type="button" onclick={() => (lightboxOpen = false)}>
-					Close
-				</button>
-			</div>
-		</div>
-		<div class="lightbox-stage">
-			<img
-				src={recipe.has_original ? `/api/recipes/${recipe.id}/image` : '/sample-card.jpg'}
-				alt={`Original recipe card for ${recipe.title}`}
-				style:transform={`rotate(${rotation}deg)`}
-			/>
+		{:else}
+			<span></span>
+		{/if}
+		<div class="lightbox-controls">
+			<button
+				class="btn secondary small"
+				type="button"
+				onclick={() => (rotation = (rotation + 90) % 360)}
+			>
+				Rotate 90°
+			</button>
+			<button class="btn small lightbox-close" type="button" onclick={closeLightbox}>Close</button>
 		</div>
 	</div>
-{/if}
+	<div class="lightbox-stage">
+		<img
+			src={recipe.has_original ? `/api/recipes/${recipe.id}/image` : '/sample-card.jpg'}
+			alt={`Original recipe card for ${recipe.title}`}
+			style:transform={`rotate(${rotation}deg)`}
+		/>
+	</div>
+</dialog>
 
 <style>
 	.recipe-page {
@@ -523,7 +637,7 @@
 		font-size: 12px;
 	}
 
-	.image-panel figcaption span:first-child {
+	.image-panel figcaption .source-name {
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
@@ -615,7 +729,9 @@
 		background: transparent;
 		text-align: left;
 		cursor: pointer;
-		transition: background 0.12s ease, opacity 0.12s ease;
+		transition:
+			background 0.12s ease,
+			opacity 0.12s ease;
 	}
 
 	.block-checkable:hover {
@@ -788,6 +904,16 @@
 		opacity: 0.78;
 	}
 
+	.comment-confirm {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+	}
+
+	.comment-delete-cancel {
+		color: var(--muted);
+	}
+
 	.comment-card p {
 		margin: 0;
 		color: #3a2a4a;
@@ -849,43 +975,39 @@
 		justify-self: start;
 	}
 
-	.comment-signin {
-		display: grid;
-		gap: 10px;
-		padding: 20px 21px 22px;
-		background: var(--card);
-		border: 1px solid var(--line-strong);
-		border-top: 4px solid var(--lilac);
-		border-radius: 3px;
-	}
-
-	.comment-signin h3 {
-		font-family: var(--display);
-		font-size: 23px;
-		font-weight: 500;
+	.comments-signin {
 		margin: 0;
-	}
-
-	.comment-signin p {
-		margin: 0;
+		font-size: 13px;
 		color: var(--muted);
-		font-size: 14px;
-		line-height: 1.55;
 	}
 
-	.comment-signin .btn {
-		justify-self: start;
+	.comments-signin a {
+		color: var(--plum);
 	}
 
 	.lightbox {
 		position: fixed;
 		inset: 0;
 		z-index: 100;
-		background: rgba(24, 12, 38, 0.92);
-		display: grid;
-		grid-template-rows: auto 1fr;
+		width: 100vw;
+		height: 100vh;
+		max-width: none;
+		max-height: none;
+		margin: 0;
 		padding: 18px;
+		border: 0;
+		background: rgba(24, 12, 38, 0.92);
+		color: #f4eefb;
+	}
+
+	.lightbox[open] {
+		display: grid;
+		grid-template-rows: auto minmax(0, 1fr);
 		gap: 14px;
+	}
+
+	.lightbox::backdrop {
+		background: transparent;
 	}
 
 	.lightbox-bar {
@@ -905,12 +1027,16 @@
 	.lightbox-stage {
 		display: grid;
 		place-items: center;
+		min-width: 0;
+		min-height: 0;
+		padding: 12px;
 		overflow: auto;
+		overscroll-behavior: contain;
 	}
 
 	.lightbox-stage img {
-		max-width: 92vw;
-		max-height: 82vh;
+		max-width: 100%;
+		max-height: 100%;
 		object-fit: contain;
 		border-radius: 3px;
 		transition: transform 0.2s ease;

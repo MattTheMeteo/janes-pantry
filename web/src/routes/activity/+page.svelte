@@ -1,28 +1,41 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
-	import { invalidateAll } from '$app/navigation';
+	import { refreshAll } from '$app/navigation';
 	import { formatRelativeTime } from '#lib/recipes';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
-	let active = $derived(
-		data.jobs.filter((job) => job.status === 'queued' || job.status === 'processing').length
-	);
+	let active = $derived(data.counts.queued + data.counts.processing);
 	let refreshing = $state(false);
+	let pageVisible = $state(true);
+	let confirmingDelete = $state<string | null>(null);
 
 	async function refresh() {
 		refreshing = true;
 		try {
-			await invalidateAll();
+			await refreshAll();
 		} finally {
 			refreshing = false;
 		}
 	}
 
 	$effect(() => {
-		if (active === 0) return;
+		const onVisibilityChange = () => {
+			const nextVisible = document.visibilityState === 'visible';
+			if (nextVisible && !pageVisible && active > 0) {
+				void refreshAll();
+			}
+			pageVisible = nextVisible;
+		};
+		pageVisible = document.visibilityState === 'visible';
+		document.addEventListener('visibilitychange', onVisibilityChange);
+		return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+	});
+
+	$effect(() => {
+		if (active === 0 || !pageVisible) return;
 		const timer = setInterval(() => {
-			void invalidateAll();
+			void refreshAll();
 		}, 10000);
 		return () => clearInterval(timer);
 	});
@@ -37,8 +50,8 @@
 		<div>
 			<h1>The reading queue</h1>
 			<p>
-				Uploaded recipes wait here while they're read. This page updates on its own while
-				something is waiting.
+				Uploaded recipes wait here while they're read. This page updates on its own while something
+				is waiting.
 			</p>
 		</div>
 		<div class="head-actions">
@@ -51,8 +64,8 @@
 
 	{#if data.uploaded > 0}
 		<div class="queued-note" role="status">
-			Added {data.uploaded} file{data.uploaded === 1 ? '' : 's'} to the queue. It will be read
-			when the reader is running.
+			Added {data.uploaded} file{data.uploaded === 1 ? '' : 's'} to the queue. It will be read when
+			the reader is running.
 		</div>
 	{/if}
 	{#if form?.message}
@@ -116,7 +129,9 @@
 						<tr>
 							<td>
 								<div class="job-file">
-									<span class="file-badge">{job.filename.split('.').pop()?.toUpperCase() || 'FILE'}</span>
+									<span class="file-badge">
+										{job.filename.split('.').pop()?.toUpperCase() || 'FILE'}
+									</span>
 									<div>
 										<strong>{job.filename}</strong>
 										{#if job.error}
@@ -134,7 +149,9 @@
 								</div>
 							</td>
 							<td><span class="status-pill {job.status}">{job.status}</span></td>
-							<td class="when" title={job.created_at ?? undefined}>{formatRelativeTime(job.created_at)}</td>
+							<td class="when" title={job.created_at ?? undefined}>
+								{formatRelativeTime(job.created_at)}
+							</td>
 							<td class="job-action">
 								<div class="job-actions-row">
 									{#if job.status === 'done' && job.recipe_id}
@@ -154,19 +171,42 @@
 											<button class="action-link" type="submit">Retry</button>
 										</form>
 									{/if}
-									{#if job.status !== 'processing'}
-										<form
-											method="POST"
-											action="?/delete"
-											{@attach enhance(() => {
-												return async ({ update }) => {
-													await update();
-												};
-											})}
-										>
-											<input type="hidden" name="jobId" value={job.id} />
-											<button class="action-link danger" type="submit">Remove</button>
-										</form>
+									{#if
+										job.status !== 'processing' &&
+										data.user &&
+										(data.user.isAdmin || (job.user_id && job.user_id === data.user.id))
+									}
+										{#if confirmingDelete === job.id}
+											<span class="confirm-label">Remove?</span>
+											<form
+												method="POST"
+												action="?/delete"
+												{@attach enhance(() => {
+													return async ({ update }) => {
+														confirmingDelete = null;
+														await update();
+													};
+												})}
+											>
+												<input type="hidden" name="jobId" value={job.id} />
+												<button class="action-link danger" type="submit">Confirm</button>
+											</form>
+											<button
+												class="action-link"
+												type="button"
+												onclick={() => (confirmingDelete = null)}
+											>
+												Cancel
+											</button>
+										{:else}
+											<button
+												class="action-link danger"
+												type="button"
+												onclick={() => (confirmingDelete = job.id)}
+											>
+												Remove
+											</button>
+										{/if}
 									{/if}
 								</div>
 							</td>
@@ -380,7 +420,14 @@
 		display: inline-flex;
 		align-items: center;
 		justify-content: flex-end;
-		gap: 12px;
+		flex-wrap: wrap;
+		gap: 4px 12px;
+	}
+
+	.confirm-label {
+		font-size: 12px;
+		font-weight: 700;
+		color: var(--muted);
 	}
 
 	.action-link {
@@ -409,10 +456,6 @@
 		text-decoration: none;
 		white-space: nowrap;
 		border-bottom: 1px solid rgba(110, 72, 161, 0.35);
-	}
-
-	.dash {
-		color: var(--muted);
 	}
 
 	.visually-hidden {

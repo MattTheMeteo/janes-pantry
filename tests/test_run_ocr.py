@@ -95,6 +95,10 @@ def _make_pdf(path: Path, page_count: int = 2) -> Path:
         ("one $ 10\\frac{1}{4} $-ounce can", "one 10 1/4-ounce can"),
         ("$ \\frac{2}{3} $ cup instant potato flakes", "2/3 cup instant potato flakes"),
         ("$ 1\\frac{1}{2} $ cups minced mushrooms", "1 1/2 cups minced mushrooms"),
+        ("Bake at $ 350^\\circ $ until golden", "Bake at 350° until golden"),
+        ("Bake at $ 350^\\circ F $ until golden", "Bake at 350° F until golden"),
+        ("Bake at 350^\\circ F until golden", "Bake at 350° F until golden"),
+        ("Heat $ 180^d $", "Heat 180°"),
     ],
 )
 def test_normalize_ocr_text(raw: str, expected: str) -> None:
@@ -143,6 +147,15 @@ def test_unique_output_prefixes_handles_collisions() -> None:
     assert len(set(prefixes)) == len(prefixes)
 
 
+def test_unique_output_prefixes_avoids_pdf_page_collisions() -> None:
+    assert utils.unique_output_prefixes(
+        [Path("doc.pdf"), Path("doc_page_1.jpg")]
+    ) == ["doc", "doc_page_1_2"]
+    assert utils.unique_output_prefixes(
+        [Path("doc_page_1.jpg"), Path("doc.pdf")]
+    ) == ["doc_page_1", "doc_2"]
+
+
 def test_extract_page_ocr_filters_empty_blocks_and_normalizes(tmp_path: Path) -> None:
     image = _make_image(tmp_path / "card.jpg")
     page = PreparedPage(image, 1, 1, str(image), "card")
@@ -166,6 +179,24 @@ def test_extract_page_ocr_filters_empty_blocks_and_normalizes(tmp_path: Path) ->
     assert markdown == "# Bake at 350°\n"
 
 
+def test_extract_page_ocr_rounds_float_bbox(tmp_path: Path) -> None:
+    image = _make_image(tmp_path / "card.jpg")
+    page = PreparedPage(image, 1, 1, str(image), "card")
+    result = FakeResult(
+        [
+            {
+                "block_content": "ok",
+                "block_label": "text",
+                "block_bbox": [1.2, 2.6, 3.4, 4.7],
+            }
+        ]
+    )
+
+    blocks, _, _ = run_ocr.extract_page_ocr(page, FakeOCR([result]))
+
+    assert blocks[0].box == (1, 3, 3, 5)
+
+
 def test_open_prepared_pages_handles_heic_and_multipage_pdf(tmp_path: Path) -> None:
     heic = _make_heic(tmp_path / "card.heic")
     with utils.open_prepared_pages(heic, "card") as pages:
@@ -181,6 +212,69 @@ def test_open_prepared_pages_handles_heic_and_multipage_pdf(tmp_path: Path) -> N
         (1, 2, "doc_page_1"),
         (2, 2, "doc_page_2"),
     ]
+
+
+def test_open_prepared_pages_handles_multipage_tiff(tmp_path: Path) -> None:
+    tiff = tmp_path / "doc.tiff"
+    images = [
+        Image.new("RGB", (20, 10), (255, 0, 0)),
+        Image.new("RGB", (20, 10), (0, 0, 255)),
+    ]
+    images[0].save(tiff, format="TIFF", save_all=True, append_images=images[1:])
+
+    with utils.open_prepared_pages(tiff, "doc") as pages:
+        tiff_pages = list(pages)
+
+    assert [(p.page_number, p.page_count, p.output_prefix) for p in tiff_pages] == [
+        (1, 2, "doc_page_1"),
+        (2, 2, "doc_page_2"),
+    ]
+    assert tiff_pages[0].image.shape == (10, 20, 3)
+    assert tiff_pages[0].image[0, 0].tolist() == [0, 0, 255]
+    assert tiff_pages[1].image[0, 0].tolist() == [255, 0, 0]
+
+
+def test_open_prepared_pages_applies_webp_exif_orientation(tmp_path: Path) -> None:
+    webp = tmp_path / "photo.webp"
+    image = Image.new("RGB", (80, 40), (255, 0, 0))
+    exif = image.getexif()
+    exif[0x0112] = 6
+    image.save(webp, format="WEBP", exif=exif.tobytes())
+
+    with utils.open_prepared_pages(webp, "photo") as pages:
+        page = next(pages)
+
+    assert page.image.shape == (80, 40, 3)
+
+
+def test_open_prepared_pages_composites_transparency_onto_white(
+    tmp_path: Path,
+) -> None:
+    png = tmp_path / "alpha.png"
+    image = Image.new("RGBA", (2, 1), (0, 0, 0, 0))
+    image.putpixel((0, 0), (255, 0, 0, 255))
+    image.save(png, format="PNG")
+
+    with utils.open_prepared_pages(png, "alpha") as pages:
+        page = next(pages)
+
+    assert page.image.shape == (1, 2, 3)
+    assert page.image[0, 0].tolist() == [0, 0, 255]
+    assert page.image[0, 1].tolist() == [255, 255, 255]
+
+
+def test_open_prepared_pages_enforces_pdf_caps(tmp_path: Path) -> None:
+    pdf = _make_pdf(tmp_path / "doc.pdf", page_count=3)
+
+    with (
+        pytest.raises(ValueError, match="exceeding the limit"),
+        utils.open_prepared_pages(pdf, "doc", max_pdf_pages=2) as pages,
+    ):
+        list(pages)
+
+    with utils.open_prepared_pages(pdf, "doc", max_pdf_edge=100) as pages:
+        pdf_pages = list(pages)
+    assert all(max(page.image.shape[:2]) <= 100 for page in pdf_pages)
 
 
 def test_extract_page_ocr_detects_and_resets_truncation(
@@ -227,9 +321,38 @@ def test_truncation_monitor_flags_generations_without_eos() -> None:
     finished.generate({"rows": [[1, 2]]}, max_new_tokens=8)
     assert not getattr(finished, "_janes_pantry_truncated", False)
 
+    short = FakeModel()
+    short.generate({"rows": [[1, 3, 4]]}, max_new_tokens=8)
+    assert not getattr(short, "_janes_pantry_truncated", False)
+
     truncated = FakeModel()
-    truncated.generate({"rows": [[1, 3, 4]]}, max_new_tokens=8)
+    truncated.generate({"rows": [[1, 3, 4]]}, max_new_tokens=3)
     assert getattr(truncated, "_janes_pantry_truncated", False) is True
+
+
+def test_truncation_monitor_is_idempotent_and_ignores_empty_rows() -> None:
+    class FakeIds:
+        def __init__(self, rows: list[list[int]]) -> None:
+            self._rows = rows
+
+        def tolist(self) -> list[list[int]]:
+            return self._rows
+
+    class FakeModel:
+        config = SimpleNamespace(eos_token_id=2)
+        generation_config = SimpleNamespace(eos_token_id=2)
+
+        def generate(self, inputs: dict[str, list[list[int]]], **kwargs: Any):
+            return FakeIds(inputs["rows"]), None
+
+    paddle_patches.install_truncation_monitor_on(FakeModel)
+    wrapped = FakeModel.generate
+    paddle_patches.install_truncation_monitor_on(FakeModel)
+    assert FakeModel.generate is wrapped
+
+    empty = FakeModel()
+    empty.generate({"rows": [[]]}, max_new_tokens=8)
+    assert not getattr(empty, "_janes_pantry_truncated", False)
 
 
 def test_save_ocr_result_upserts_page_and_blocks(tmp_path: Path) -> None:
@@ -263,6 +386,52 @@ def test_save_ocr_result_upserts_page_and_blocks(tmp_path: Path) -> None:
         blocks = conn.execute("SELECT text FROM ocr_blocks").fetchall()
     assert pages == [("/tmp/card.jpg", 1, "updated", "# updated\n")]
     assert blocks == [("updated",)]
+
+
+def test_open_ocr_database_enables_wal_and_prunes_stale_pages(tmp_path: Path) -> None:
+    db = tmp_path / "ocr_results.db"
+    with storage.open_ocr_database(db) as conn:
+        journal_mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+        busy_timeout = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+    assert str(journal_mode).lower() == "wal"
+    assert busy_timeout == 5000
+
+    for page_number in (1, 2, 3):
+        storage.save_ocr_result(
+            db,
+            input_path="/tmp/doc.pdf",
+            page_number=page_number,
+            page_count=3,
+            output_prefix=f"doc_page_{page_number}",
+            lines=[
+                OcrBlock(
+                    text=f"page {page_number}",
+                    label="text",
+                    order=1,
+                    box=(0, 0, 1, 1),
+                )
+            ],
+            markdown=f"# page {page_number}\n",
+        )
+
+    storage.save_ocr_result(
+        db,
+        input_path="/tmp/doc.pdf",
+        page_number=1,
+        page_count=1,
+        output_prefix="doc",
+        lines=[OcrBlock(text="fresh", label="text", order=1, box=(0, 0, 1, 1))],
+        markdown="# fresh\n",
+    )
+
+    with sqlite3.connect(db) as conn:
+        pages = conn.execute(
+            "SELECT page_number, page_count, text FROM ocr_pages "
+            "ORDER BY page_number"
+        ).fetchall()
+        blocks = conn.execute("SELECT text FROM ocr_blocks").fetchall()
+    assert pages == [(1, 1, "fresh")]
+    assert blocks == [("fresh",)]
 
 
 def test_main_processes_multipage_pdf_and_continues_after_failure(

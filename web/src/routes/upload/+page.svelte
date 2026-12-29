@@ -3,7 +3,7 @@
 	import RecipeDropzone from '#lib/components/RecipeDropzone.svelte';
 	import type { PageProps } from './$types';
 
-	let { form }: PageProps = $props();
+	let { data, form }: PageProps = $props();
 </script>
 
 <svelte:head>
@@ -15,9 +15,9 @@
 		<FlowerMark size={42} />
 		<h1>Add a recipe<br />to the box.</h1>
 		<p>
-			Choose one recipe card, clipping, or PDF. It will wait in the activity queue and be
-			read the next time the reader is running. Transcription is done by a locally-hosted
-			model and not sent to a third-party.
+			Choose one recipe card, clipping, or PDF. It will wait in the activity queue and be read the
+			next time the reader is running. Transcription is done by a locally-hosted model and not sent
+			to a third-party.
 		</p>
 	</section>
 
@@ -26,7 +26,12 @@
 			<div class="notice" role="alert">{form.error}</div>
 		{/if}
 
-		<RecipeDropzone variant="panel" action="" />
+		<RecipeDropzone
+			variant="panel"
+			action=""
+			maxBytes={data.maxUploadBytes}
+			showServerErrors={false}
+		/>
 	</section>
 </div>
 

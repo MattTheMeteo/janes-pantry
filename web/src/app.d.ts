@@ -7,6 +7,8 @@ declare global {
 				id: string;
 				email: string;
 				name: string;
+				role: 'admin' | 'member';
+				isAdmin: boolean;
 			} | null;
 		}
 

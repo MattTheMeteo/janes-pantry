@@ -9,17 +9,26 @@
 		"#lib/*": "./src/lib/*.ts"
 	},
 	"scripts": {
-		"dev": "node --env-file-if-exists=.dev.vars ./node_modules/vite/bin/vite.js dev",
-		"build": "vite build",
-		"preview": "vite preview",
+		"dev": "node --env-file-if-exists=.dev.vars ./node_modules/vite-plus/bin/vp dev",
+		"build": "vp build",
+		"preview": "vp preview",
+		"lint": "vp lint",
+		"fmt": "vp fmt",
+		"fmt:check": "vp fmt --check",
 		"deploy": "npm run build && cf deploy",
+		"deploy:op": "npm run build && bash -c 'set -euo pipefail; umask 077; tmp=$(mktemp); trap \"rm -f $tmp\" EXIT; op inject -i .env.prod.op.tpl > \"$tmp\"; npx cf deploy --prebuilt --secrets-file \"$tmp\"'",
 		"db:migrate:local": "node scripts/apply-local-sql.mjs migrations/*.sql",
-		"db:migrate:remote": "wrangler d1 migrations apply DB -c .svelte-kit/cloudflare/wrangler.json --remote",
-		"db:export:remote": "wrangler d1 export DB -c .svelte-kit/cloudflare/wrangler.json --remote --output=backup.sql",
+		"db:migrate:remote": "DB_ID=$(cf d1 list --name janes-pantry-db --fields uuid --quiet | node -e 'let s=\"\";process.stdin.on(\"data\",d=>s+=d).on(\"end\",()=>{const rows=JSON.parse(s);if(rows.length!==1){console.error(\"Expected exactly one janes-pantry-db database\");process.exit(1)}process.stdout.write(rows[0].uuid)})') && cf d1 migrations apply \"$DB_ID\" --dir ./migrations",
+		"db:export:remote": "node -e 'const { execFileSync } = require(\"node:child_process\"); const fs = require(\"node:fs\"); const SQ = String.fromCharCode(39); const DQ = String.fromCharCode(34); const out = process.env.BACKUP_OUT || \"backup.sql\"; const run = (args) => execFileSync(\"cf\", args, { encoding: \"utf8\", maxBuffer: 256 * 1024 * 1024 }); const dbs = JSON.parse( run([\"d1\", \"list\", \"--name\", \"janes-pantry-db\", \"--fields\", \"uuid\", \"--quiet\"]) ); if (dbs.length !== 1) throw new Error(\"Expected exactly one janes-pantry-db database\"); const db = dbs[0].uuid; const query = (sql) => { const result = JSON.parse(run([\"d1\", \"query\", db, \"--sql\", sql, \"--quiet\"])); return result[0]?.results ?? []; }; const ident = (name) => DQ + name.replaceAll(DQ, DQ + DQ) + DQ; const sqlValue = (value) => { if (value === null || value === undefined) return \"NULL\"; if (typeof value === \"number\") return Number.isFinite(value) ? String(value) : \"NULL\"; if (typeof value === \"boolean\") return value ? \"1\" : \"0\"; if (typeof value === \"string\") return SQ + value.replaceAll(SQ, SQ + SQ) + SQ; if (Array.isArray(value)) \treturn \"X\" + SQ + Buffer.from(value).toString(\"hex\") + SQ; return SQ + String(value).replaceAll(SQ, SQ + SQ) + SQ; }; const objects = query( \"SELECT type, name, sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE \" + \tSQ + \"sqlite_%\" + SQ + \" AND name NOT LIKE \" + SQ + \"_cf_%\" + SQ + \t\" ORDER BY CASE type WHEN \" + SQ + \"table\" + SQ + \" THEN 0 WHEN \" + SQ + \"index\" + SQ + \t\" THEN 1 WHEN \" + SQ + \"view\" + SQ + \" THEN 2 ELSE 3 END, name\" ); const virtualTables = new Set( objects \t.filter((o) => o.type === \"table\" && /^\\s*CREATE\\s+VIRTUAL\\s+TABLE/i.test(o.sql)) \t.map((o) => o.name) ); const isShadow = (name) => [...virtualTables].some((v) => name.startsWith(v + \"_\")); const creates = [\"PRAGMA foreign_keys=OFF;\"]; const inserts = []; const post = []; for (const obj of objects) { if (obj.type === \"table\") { \tif (isShadow(obj.name)) continue; \tcreates.push(obj.sql.trim() + \";\"); \tconst rows = query(\"SELECT * FROM \" + ident(obj.name)); \tfor (const row of rows) { \t\tconst cols = Object.keys(row); \t\tif (cols.length === 0) continue; \t\tinserts.push( \t\t\t\"INSERT INTO \" + ident(obj.name) + \" (\" + cols.map(ident).join(\", \") + \t\t\t\t\") VALUES (\" + cols.map((c) => sqlValue(row[c])).join(\", \") + \");\" \t\t); \t} } else if (obj.type === \"index\" || obj.type === \"view\" || obj.type === \"trigger\") { \tpost.push(obj.sql.trim() + \";\"); } } const output = [...creates, ...inserts, ...post].join(\"\\n\") + \"\\n\"; fs.writeFileSync(out, output, { mode: 0o600 }); console.log(\"Wrote \" + out + \" (\" + inserts.length + \" rows)\");'",
 		"db:seed:local": "node scripts/apply-local-sql.mjs seed/sample.sql",
 		"prepare": "svelte-kit sync || echo ''",
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
 		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch"
+	},
+	"dependencies": {
+		"@clerk/backend": "^3.41.0",
+		"@clerk/clerk-js": "^6.50.6",
+		"@clerk/ui": "^1.48.0"
 	},
 	"devDependencies": {
 		"@cloudflare/config": "^1.3.1",
@@ -32,11 +41,10 @@
 		"svelte": "^5.57.3",
 		"svelte-check": "^4.7.8",
 		"typescript": "^6.0.3",
-		"vite": "^8.3.8"
+		"vite": "npm:@voidzero-dev/vite-plus-core@8.4.5000",
+		"vite-plus": "1.12.0"
 	},
-	"dependencies": {
-		"@clerk/backend": "^3.41.0",
-		"@clerk/clerk-js": "^6.50.6",
-		"@clerk/ui": "^1.48.0"
+	"overrides": {
+		"vite": "npm:@voidzero-dev/vite-plus-core@8.4.5000"
 	}
 }

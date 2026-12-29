@@ -13,6 +13,15 @@
 	);
 	let toAuthor = $derived((form && 'toAuthor' in form ? form.toAuthor : undefined) ?? '');
 	let renaming = $state(false);
+	let mergeConfirmed = $state(false);
+
+	let normalizedToAuthor = $derived(String(toAuthor ?? '').trim());
+	let normalizedFromAuthor = $derived(String(fromAuthor ?? '').trim());
+	let isMerge = $derived(
+		normalizedToAuthor !== '' &&
+			normalizedToAuthor !== normalizedFromAuthor &&
+			overview.authors.some((entry) => entry.author === normalizedToAuthor)
+	);
 </script>
 
 <svelte:head>
@@ -24,8 +33,8 @@
 		<div>
 			<h1>Manage the pantry</h1>
 			<p>
-				Keep author names tidy, check on the reading queue, and download a full backup of
-				the family recipe box.
+				Keep author names tidy, check on the reading queue, and download a full backup of the family
+				recipe box.
 			</p>
 		</div>
 		<a class="btn secondary" href="/activity">View queue</a>
@@ -88,6 +97,7 @@
 							renaming = false;
 							if (result.type === 'success') {
 								toAuthor = '';
+								mergeConfirmed = false;
 							}
 							await update({ reset: false });
 						};
@@ -95,11 +105,14 @@
 				>
 					<label class="field">
 						<span>Current author</span>
-						<select name="fromAuthor" bind:value={fromAuthor} required>
+						<select
+							name="fromAuthor"
+							bind:value={fromAuthor}
+							onchange={() => (mergeConfirmed = false)}
+							required
+						>
 							{#each overview.authors as entry (entry.author)}
-								<option value={entry.author}>
-									{entry.author} ({entry.count})
-								</option>
+								<option value={entry.author}>{entry.author} ({entry.count})</option>
 							{/each}
 						</select>
 					</label>
@@ -108,12 +121,28 @@
 						<input
 							name="toAuthor"
 							bind:value={toAuthor}
+							oninput={() => (mergeConfirmed = false)}
 							required
 							maxlength="120"
 							placeholder="e.g. Jane Moore"
 						/>
 					</label>
-					<button class="btn" type="submit" disabled={renaming}>
+					{#if isMerge}
+						<div class="merge-warning" role="alert">
+							<p>
+								<strong>
+									This will merge “{normalizedFromAuthor}” into “{normalizedToAuthor}”.
+								</strong>
+								All recipes from both names will share one author, and this merge cannot be undone
+								automatically.
+							</p>
+							<label class="merge-confirm">
+								<input type="checkbox" bind:checked={mergeConfirmed} required />
+								<span>I understand this is an irreversible merge.</span>
+							</label>
+						</div>
+					{/if}
+					<button class="btn" type="submit" disabled={renaming || (isMerge && !mergeConfirmed)}>
 						{renaming ? 'Updating…' : 'Rename author'}
 					</button>
 				</form>
@@ -123,8 +152,8 @@
 		<section class="panel" aria-labelledby="backup-title">
 			<h2 id="backup-title">Backup &amp; export</h2>
 			<p class="panel-copy">
-				Download a JSON snapshot of every recipe, text block, edit signature, and family
-				comment stored in D1.
+				Download a JSON snapshot of every recipe, text block, edit signature, and family comment
+				stored in D1.
 			</p>
 			<div class="backup-meta">
 				<span>Queue status:</span>
@@ -294,6 +323,36 @@
 		border: 1px solid rgba(110, 72, 161, 0.28);
 		border-radius: 3px;
 		padding: 9px 10px;
+	}
+
+	.merge-warning {
+		padding: 11px 13px;
+		background: #fff4ed;
+		border: 1px solid rgba(164, 78, 32, 0.3);
+		border-left: 4px solid #a44e20;
+		border-radius: 3px;
+		font-size: 13px;
+		color: #6b3418;
+		display: grid;
+		gap: 8px;
+	}
+
+	.merge-warning p {
+		margin: 0;
+		line-height: 1.5;
+	}
+
+	.merge-confirm {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		font-size: 12px;
+		font-weight: 700;
+	}
+
+	.merge-confirm input {
+		width: auto;
+		padding: 0;
 	}
 
 	.rename-form .btn,

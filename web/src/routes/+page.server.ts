@@ -1,18 +1,73 @@
-import { getEnv, getJobCounts, listAuthors, listRecipes, searchRecipes } from '#lib/server/db';
+import {
+	countRecipes,
+	getEnv,
+	getJobCounts,
+	listAuthors,
+	listRecipes,
+	searchRecipes,
+	type RecipeSummary
+} from '#lib/server/db';
 import type { PageServerLoad } from './$types';
+
+const PAGE_SIZE = 60;
+
+function parsePageParam(value: string | null): number {
+	if (!value) return 1;
+	const parsed = Number(value);
+	if (!Number.isInteger(parsed) || parsed < 1) return 1;
+	return parsed;
+}
+
+function stripPrivateFields(recipes: RecipeSummary[], isSignedIn: boolean): RecipeSummary[] {
+	if (isSignedIn) return recipes;
+	return recipes.map((recipe) => ({ ...recipe, source_filename: '' }));
+}
 
 export const load: PageServerLoad = async ({ url, locals }) => {
 	const env = getEnv();
 	const query = (url.searchParams.get('q') ?? '').trim();
 	const author = (url.searchParams.get('author') ?? '').trim();
-	const recipesPromise = query
-		? searchRecipes(env, query, author || undefined)
-		: listRecipes(env, author || undefined);
-	const [recipes, jobCounts, authors] = await Promise.all([
-		recipesPromise,
-		locals.user ? getJobCounts(env) : Promise.resolve(null),
+	const isSignedIn = Boolean(locals.user);
+
+	if (query) {
+		const [recipes, jobCounts, authors] = await Promise.all([
+			searchRecipes(env, query, author || undefined),
+			isSignedIn ? getJobCounts(env) : Promise.resolve(null),
+			listAuthors(env)
+		]);
+
+		return {
+			recipes: stripPrivateFields(recipes, isSignedIn),
+			jobCounts,
+			authors,
+			query,
+			author,
+			page: 1,
+			totalPages: 1,
+			totalCount: recipes.length
+		};
+	}
+
+	const [totalCount, jobCounts, authors] = await Promise.all([
+		countRecipes(env, author || undefined),
+		isSignedIn ? getJobCounts(env) : Promise.resolve(null),
 		listAuthors(env)
 	]);
+	const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
+	const page = Math.min(Math.max(parsePageParam(url.searchParams.get('page')), 1), totalPages);
+	const recipes = await listRecipes(env, author || undefined, {
+		limit: PAGE_SIZE,
+		offset: (page - 1) * PAGE_SIZE
+	});
 
-	return { recipes, jobCounts, authors, query, author };
+	return {
+		recipes: stripPrivateFields(recipes, isSignedIn),
+		jobCounts,
+		authors,
+		query,
+		author,
+		page,
+		totalPages,
+		totalCount
+	};
 };

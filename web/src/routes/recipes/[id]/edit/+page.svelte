@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import { enhance } from '$app/forms';
-	import { filterVisibleBlocks } from '#lib/recipes';
+	import { isHiddenChromeBlock } from '#lib/recipes';
 	import type { PageProps } from './$types';
 
 	const NAME_STORAGE_KEY = 'janes_pantry_family_name';
@@ -20,7 +20,7 @@
 	let nextBlockId = 1;
 
 	function toEditableBlocks(source: typeof recipe): EditableBlock[] {
-		return filterVisibleBlocks(source.blocks, source.title).map((block) => {
+		return source.blocks.map((block) => {
 			let box: number[] = [];
 			try {
 				const parsed = JSON.parse(block.bbox_json);
@@ -50,26 +50,55 @@
 		}));
 	}
 
-	let title = $derived(form?.title ?? recipe.title);
-	let author = $derived(form?.author ?? recipe.author);
-	let editorName = $derived(form?.editorName ?? data.defaultUserName ?? '');
-	let blocks = $derived.by(() => {
-		const initial =
-			form?.blocks && form.blocks.length > 0
-				? toEditableBlocksFromForm(form.blocks)
-				: toEditableBlocks(recipe);
-		const list = $state(initial);
-		return list;
-	});
+	function initialBlocks(): EditableBlock[] {
+		if (form?.blocks) {
+			return toEditableBlocksFromForm(form.blocks);
+		}
+		return toEditableBlocks(data.recipe);
+	}
+
+	let title = $state(untrack(() => form?.title ?? data.recipe.title));
+	let author = $state(untrack(() => form?.author ?? data.recipe.author));
+	let editorName = $state(untrack(() => form?.editorName ?? data.defaultUserName ?? ''));
+	let blocks = $state<EditableBlock[]>(untrack(() => initialBlocks()));
 	let saving = $state(false);
 	let deleting = $state(false);
 	let confirmDelete = $state(false);
-	let activeBox = $derived.by(() => {
-		void recipe.id;
-		return null as number[] | null;
-	});
+	let activeBox = $state<number[] | null>(null);
 	let imgNaturalWidth = $state(0);
 	let imgNaturalHeight = $state(0);
+
+	let syncedRecipeId = untrack(() => data.recipe.id);
+	let syncedForm: typeof form = untrack(() => form);
+
+	$effect(() => {
+		const recipeId = data.recipe.id;
+		const currentForm = form;
+		if (recipeId === syncedRecipeId && currentForm === syncedForm) return;
+
+		const recipeChanged = recipeId !== syncedRecipeId;
+		syncedRecipeId = recipeId;
+		syncedForm = currentForm;
+
+		if (currentForm && 'blocks' in currentForm && currentForm.blocks) {
+			title = currentForm.title ?? data.recipe.title;
+			author = currentForm.author ?? data.recipe.author;
+			editorName = currentForm.editorName ?? data.defaultUserName ?? '';
+			blocks = toEditableBlocksFromForm(currentForm.blocks);
+		} else if (recipeChanged) {
+			title = data.recipe.title;
+			author = data.recipe.author;
+			editorName = data.defaultUserName ?? '';
+			blocks = toEditableBlocks(data.recipe);
+		}
+	});
+
+	$effect(() => {
+		// Reset per-recipe ephemeral state when navigating between recipes.
+		void data.recipe.id;
+		confirmDelete = false;
+		activeBox = null;
+	});
 
 	$effect(() => {
 		if (untrack(() => editorName)) return;
@@ -82,6 +111,10 @@
 			// Ignore storage errors.
 		}
 	});
+
+	let imageSrc = $derived(
+		recipe.has_original ? `/api/recipes/${recipe.id}/image` : '/sample-card.jpg'
+	);
 
 	let highlightStyle = $derived.by(() => {
 		if (!activeBox || activeBox.length < 4 || !imgNaturalWidth || !imgNaturalHeight) {
@@ -97,10 +130,25 @@
 		};
 	});
 
-	function onImageLoad(event: Event) {
-		const img = event.currentTarget as HTMLImageElement;
-		imgNaturalWidth = img.naturalWidth;
-		imgNaturalHeight = img.naturalHeight;
+	function trackImageDimensions(node: HTMLImageElement, source: string) {
+		void source;
+		imgNaturalWidth = 0;
+		imgNaturalHeight = 0;
+
+		const update = () => {
+			imgNaturalWidth = node.naturalWidth;
+			imgNaturalHeight = node.naturalHeight;
+		};
+
+		if (node.complete && node.naturalWidth > 0) {
+			update();
+			return;
+		}
+
+		node.addEventListener('load', update);
+		return () => {
+			node.removeEventListener('load', update);
+		};
 	}
 
 	function addBlock() {
@@ -120,6 +168,8 @@
 		if (label === 'abstract') return 'Note';
 		if (label === 'header') return 'Header';
 		if (label === 'footer') return 'Footer';
+		if (label === 'number') return 'Page number';
+		if (label === 'header_image' || label === 'footer_image') return 'Image';
 		return 'Text';
 	}
 </script>
@@ -137,8 +187,8 @@
 	<div class="edit-heading">
 		<h1>Proofread this recipe</h1>
 		<p>
-			Compare the text with the card, fix anything the reader misread, and sign your edit.
-			Focusing a block highlights its region on the card.
+			Compare the text with the card, fix anything the reader misread, and sign your edit. Focusing
+			a block highlights its region on the card.
 		</p>
 	</div>
 
@@ -146,9 +196,9 @@
 		<aside class="image-panel">
 			<div class="image-stage">
 				<img
-					src={recipe.has_original ? `/api/recipes/${recipe.id}/image` : '/sample-card.jpg'}
+					src={imageSrc}
 					alt={`Original recipe card for ${recipe.title}`}
-					onload={onImageLoad}
+					{@attach (node) => trackImageDimensions(node as HTMLImageElement, imageSrc)}
 				/>
 				{#if highlightStyle}
 					<div
@@ -186,6 +236,8 @@
 				<div class="notice" role="alert">{form.error}</div>
 			{/if}
 
+			<input type="hidden" name="expectedUpdatedAt" value={data.recipe.updated_at} />
+
 			<div class="meta-fields">
 				<label class="title-field">
 					<span>Recipe title</span>
@@ -206,7 +258,10 @@
 			<div class="blocks-head">
 				<div>
 					<h2>Text blocks</h2>
-					<p>Leave a block empty to remove it when you save.</p>
+					<p>
+						Leave a block empty to remove it when you save. Blocks marked "Hidden on card" are
+						preserved unless you remove them.
+					</p>
 				</div>
 				<button class="btn secondary small" type="button" onclick={addBlock}>Add block</button>
 			</div>
@@ -215,7 +270,17 @@
 				{#each blocks as block, index (block.id)}
 					<div class="block-editor">
 						<div class="block-top">
-							<span class="block-label">{labelName(block.label)}</span>
+							<div class="block-meta">
+								<span class="block-label">{labelName(block.label)}</span>
+								{#if isHiddenChromeBlock(block.label)}
+									<span
+										class="block-tag"
+										title="Usually hidden on the recipe card. It stays saved unless you remove it or clear its text."
+									>
+										Hidden on card
+									</span>
+								{/if}
+							</div>
 							<button
 								class="remove"
 								type="button"
@@ -231,6 +296,7 @@
 						<input type="hidden" name="box" value={JSON.stringify(block.box)} />
 						<textarea
 							name="text"
+							aria-label={`${labelName(block.label)} block ${index + 1}`}
 							bind:value={block.text}
 							rows={rowsFor(block.text)}
 							onfocus={() => (activeBox = block.box.length >= 4 ? block.box : null)}
@@ -262,49 +328,47 @@
 		</form>
 	</div>
 
-	<section class="danger-zone" aria-labelledby="danger-zone-title">
-		<div>
-			<h2 id="danger-zone-title">Delete this recipe</h2>
-			<p>
-				Permanently remove this recipe, its edit history, and its comments from the recipe box.
-			</p>
-		</div>
-		{#if confirmDelete}
-			<div class="danger-confirm">
-				<button
-					class="btn secondary small"
-					type="button"
-					disabled={deleting}
-					onclick={() => (confirmDelete = false)}
-				>
-					Cancel
-				</button>
-				<form
-					method="POST"
-					action="?/delete"
-					{@attach enhance(() => {
-						deleting = true;
-						return async ({ update }) => {
-							deleting = false;
-							await update();
-						};
-					})}
-				>
-					<button class="btn danger small" type="submit" disabled={deleting}>
-						{deleting ? 'Deleting…' : 'Yes, delete recipe'}
-					</button>
-				</form>
+	{#if data.user?.isAdmin}
+		<section class="danger-zone" aria-labelledby="danger-zone-title">
+			<div>
+				<h2 id="danger-zone-title">Delete this recipe</h2>
+				<p>
+					Permanently remove this recipe, its edit history, and its comments from the recipe box.
+				</p>
 			</div>
-		{:else}
-			<button
-				class="remove"
-				type="button"
-				onclick={() => (confirmDelete = true)}
-			>
-				Delete recipe
-			</button>
-		{/if}
-	</section>
+			{#if confirmDelete}
+				<div class="danger-confirm">
+					<button
+						class="btn secondary small"
+						type="button"
+						disabled={deleting}
+						onclick={() => (confirmDelete = false)}
+					>
+						Cancel
+					</button>
+					<form
+						method="POST"
+						action="?/delete"
+						{@attach enhance(() => {
+							deleting = true;
+							return async ({ update }) => {
+								deleting = false;
+								await update();
+							};
+						})}
+					>
+						<button class="btn danger small" type="submit" disabled={deleting}>
+							{deleting ? 'Deleting…' : 'Yes, delete recipe'}
+						</button>
+					</form>
+				</div>
+			{:else}
+				<button class="remove" type="button" onclick={() => (confirmDelete = true)}>
+					Delete recipe
+				</button>
+			{/if}
+		</section>
+	{/if}
 </div>
 
 <style>
@@ -508,10 +572,29 @@
 		gap: 10px;
 	}
 
+	.block-meta {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		flex-wrap: wrap;
+	}
+
 	.block-label {
 		font-size: 12px;
 		font-weight: 700;
 		color: var(--muted);
+	}
+
+	.block-tag {
+		font-size: 10px;
+		font-weight: 700;
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
+		color: var(--muted);
+		background: #f3ebff;
+		border: 1px solid rgba(110, 72, 161, 0.2);
+		border-radius: 999px;
+		padding: 2px 7px;
 	}
 
 	.remove {

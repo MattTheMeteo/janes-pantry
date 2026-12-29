@@ -6,6 +6,9 @@ export default defineConfig({
 		compatibilityDate: '2026-12-24',
 		workersDev: false,
 		previewUrls: false,
+		observability: {
+			enabled: true
+		},
 		env: {
 			DB: bindings.d1({ name: 'janes-pantry-db' }),
 			BUCKET: bindings.r2({ name: 'janes-pantry-uploads' }),

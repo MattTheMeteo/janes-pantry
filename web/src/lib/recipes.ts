@@ -1,10 +1,10 @@
-const HIDDEN_BLOCK_LABELS = new Set([
-	'header',
-	'footer',
-	'number',
-	'header_image',
-	'footer_image'
-]);
+const HIDDEN_BLOCK_LABELS = new Set(['header', 'footer', 'number', 'header_image', 'footer_image']);
+
+const TITLE_BLOCK_LABELS = new Set(['doc_title', 'paragraph_title', 'title']);
+
+export function isHiddenChromeBlock(label: string): boolean {
+	return HIDDEN_BLOCK_LABELS.has(label);
+}
 
 const DATE_FORMATTER = new Intl.DateTimeFormat('en-US', {
 	month: 'short',
@@ -21,14 +21,23 @@ export function filterVisibleBlocks<T extends { text: string; label: string }>(
 	blocks: T[],
 	title: string
 ): T[] {
-	const nonEmpty = blocks.filter((block) => block.text.trim().length > 0);
+	const visible = blocks.filter(
+		(block) => block.text.trim().length > 0 && !HIDDEN_BLOCK_LABELS.has(block.label)
+	);
+	// Never strip the only visible block: the recipe would render as empty.
+	if (visible.length <= 1) return visible;
+
 	const normalizedTitle = title.trim().toLowerCase();
-	const titleIndex = nonEmpty.findIndex(
+	const titleIndex = visible.findIndex(
 		(block) => block.text.trim().toLowerCase() === normalizedTitle
 	);
-	return nonEmpty.filter(
-		(block, index) => index !== titleIndex && !HIDDEN_BLOCK_LABELS.has(block.label)
-	);
+	if (titleIndex === -1) return visible;
+
+	const titleBlock = visible[titleIndex];
+	const shouldStripTitle = TITLE_BLOCK_LABELS.has(titleBlock.label) || titleIndex === 0;
+
+	if (!shouldStripTitle) return visible;
+	return visible.filter((_, index) => index !== titleIndex);
 }
 
 export function formatDate(value: string): string {

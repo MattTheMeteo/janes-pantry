@@ -15,3 +15,16 @@ wheels/
 
 # OCR outputs
 output/
+
+# Local env files and secrets
+.env
+.env.*
+!.env.example
+!.env.*.example
+!.env.op
+!.env.*.op
+!.env.*.op.tpl
+.dev.vars
+*.tfstate
+*.tfstate.*
+backup.sql

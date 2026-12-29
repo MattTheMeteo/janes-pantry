@@ -5,7 +5,9 @@ import hashlib
 import json
 import mimetypes
 import os
+import time
 import urllib.parse
+from collections.abc import Mapping, MutableMapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -25,12 +27,20 @@ from . import (
 )
 
 _CONTENT_TYPES = {
+    ".bmp": "image/bmp",
     ".heic": "image/heic",
     ".heif": "image/heif",
-    ".pdf": "application/pdf",
-    ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
+    ".jpg": "image/jpeg",
+    ".pdf": "application/pdf",
+    ".png": "image/png",
+    ".tif": "image/tiff",
+    ".tiff": "image/tiff",
+    ".webp": "image/webp",
 }
+
+_RETRY_ATTEMPTS = 3
+_RETRY_BASE_DELAY = 0.5
 
 
 def build_cloudflare_client(token: str, *, timeout: float = 120.0) -> httpx.Client:
@@ -51,13 +61,32 @@ def _cloudflare_request(
     content_type: str | None = None,
 ) -> Any:
     headers = {"Content-Type": content_type} if content_type else None
-    response = client.request(
-        method,
-        path,
-        content=content,
-        json=json_body,
-        headers=headers,
-    )
+    response: httpx.Response | None = None
+    for attempt in range(_RETRY_ATTEMPTS):
+        try:
+            response = client.request(
+                method,
+                path,
+                content=content,
+                json=json_body,
+                headers=headers,
+            )
+        except httpx.TransportError:
+            if attempt + 1 >= _RETRY_ATTEMPTS:
+                raise
+            time.sleep(_RETRY_BASE_DELAY * (2**attempt))
+            continue
+
+        retryable_status = response.status_code == 429 or (
+            500 <= response.status_code < 600
+        )
+        if retryable_status and attempt + 1 < _RETRY_ATTEMPTS:
+            time.sleep(_RETRY_BASE_DELAY * (2**attempt))
+            continue
+        break
+
+    if response is None:
+        raise RuntimeError(f"Cloudflare API request failed for {path}")
     if response.is_error:
         detail = response.text[:1500]
         raise RuntimeError(
@@ -68,16 +97,45 @@ def _cloudflare_request(
     return response.json()
 
 
+def _d1_query_path(account_id: str, database_id: str) -> str:
+    account = urllib.parse.quote(account_id, safe="")
+    database = urllib.parse.quote(database_id, safe="")
+    return f"/accounts/{account}/d1/database/{database}/query"
+
+
+def _d1_query_rows(
+    client: httpx.Client,
+    account_id: str,
+    database_id: str,
+    sql: str,
+) -> list[dict[str, Any]]:
+    response = _cloudflare_request(
+        client,
+        _d1_query_path(account_id, database_id),
+        method="POST",
+        json_body={"sql": sql},
+    )
+    if isinstance(response, dict) and response.get("success") is False:
+        raise RuntimeError(f"D1 query failed: {response.get('errors')}")
+    if not isinstance(response, dict):
+        return []
+    rows: list[dict[str, Any]] = []
+    for result_set in response.get("result") or []:
+        for row in result_set.get("results", []):
+            if isinstance(row, dict):
+                rows.append(row)
+    return rows
+
+
 def _d1_batch(
     client: httpx.Client,
     account_id: str,
     database_id: str,
     statements: list[dict[str, Any]],
 ) -> Any:
-    path = f"/accounts/{account_id}/d1/database/{database_id}/query"
     response = _cloudflare_request(
         client,
-        path,
+        _d1_query_path(account_id, database_id),
         method="POST",
         json_body={"batch": statements},
     )
@@ -88,27 +146,44 @@ def _d1_batch(
 
 def fetch_existing_seed_ids(
     client: httpx.Client, account_id: str, database_id: str
-) -> set[str]:
-    """Return existing ``seed-*`` recipe IDs currently stored in D1."""
-    path = f"/accounts/{account_id}/d1/database/{database_id}/query"
-    response = _cloudflare_request(
+) -> dict[str, int]:
+    """Return existing ``seed-*`` recipe IDs mapped to their source page counts."""
+    rows = _d1_query_rows(
         client,
-        path,
-        method="POST",
-        json_body={"sql": "SELECT id FROM recipes WHERE id LIKE 'seed-%'"},
+        account_id,
+        database_id,
+        "SELECT id, source_page_count FROM recipes WHERE id LIKE 'seed-%'",
     )
-    if not isinstance(response, dict):
-        return set()
-    if response.get("success") is False:
-        raise RuntimeError(f"D1 query failed: {response.get('errors')}")
-    result_sets = response.get("result") or []
-    ids: set[str] = set()
-    for result_set in result_sets:
-        for row in result_set.get("results", []):
-            recipe_id = row.get("id")
-            if isinstance(recipe_id, str):
-                ids.add(recipe_id)
-    return ids
+    existing: dict[str, int] = {}
+    for row in rows:
+        recipe_id = row.get("id")
+        if not isinstance(recipe_id, str):
+            continue
+        raw_count = row.get("source_page_count", 1)
+        try:
+            page_count = int(raw_count)
+        except (TypeError, ValueError):
+            page_count = 1
+        existing[recipe_id] = max(page_count, 1)
+    return existing
+
+
+def fetch_edited_recipe_ids(
+    client: httpx.Client, account_id: str, database_id: str
+) -> set[str]:
+    """Return recipe IDs that have at least one human edit recorded in D1."""
+    rows = _d1_query_rows(
+        client,
+        account_id,
+        database_id,
+        "SELECT DISTINCT recipe_id FROM recipe_edits",
+    )
+    edited: set[str] = set()
+    for row in rows:
+        recipe_id = row.get("recipe_id")
+        if isinstance(recipe_id, str):
+            edited.add(recipe_id)
+    return edited
 
 
 def _r2_put(
@@ -120,10 +195,9 @@ def _r2_put(
     content_type: str,
 ) -> None:
     encoded_key = urllib.parse.quote(key, safe="/")
-    path = (
-        f"/accounts/{account_id}"
-        f"/r2/buckets/{urllib.parse.quote(bucket, safe='')}/objects/{encoded_key}"
-    )
+    account = urllib.parse.quote(account_id, safe="")
+    encoded_bucket = urllib.parse.quote(bucket, safe="")
+    path = f"/accounts/{account}/r2/buckets/{encoded_bucket}/objects/{encoded_key}"
     response = _cloudflare_request(
         client,
         path,
@@ -170,6 +244,10 @@ def _preview_from_blocks(blocks: tuple[OcrBlock, ...], title: str) -> str:
     return _truncate(" · ".join(texts), 240)
 
 
+def _utc_timestamp() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
 def _page_statements(
     *,
     recipe_id: str,
@@ -179,7 +257,7 @@ def _page_statements(
     page: ProcessedPage,
     author: str = "Jane Moore",
 ) -> list[dict[str, Any]]:
-    now = datetime.now(UTC).isoformat(timespec="seconds")
+    now = _utc_timestamp()
     title = _title_from_blocks(page.blocks, Path(source_filename).stem)
     preview = _preview_from_blocks(page.blocks, title)
 
@@ -266,6 +344,104 @@ def _page_statements(
     return statements
 
 
+def _normalize_existing_seeds(
+    existing_ids: Mapping[str, int] | set[str] | None,
+) -> dict[str, int] | None:
+    if existing_ids is None:
+        return None
+    if isinstance(existing_ids, Mapping):
+        normalized: dict[str, int] = {}
+        for recipe_id, raw_count in existing_ids.items():
+            try:
+                page_count = int(raw_count)
+            except (TypeError, ValueError):
+                page_count = 1
+            normalized[str(recipe_id)] = max(page_count, 1)
+        return normalized
+    return {str(recipe_id): 0 for recipe_id in existing_ids}
+
+
+def _expected_recipe_ids(base_id: str, existing: Mapping[str, int]) -> set[str]:
+    if base_id in existing:
+        page_count = existing[base_id]
+        if page_count <= 1:
+            return {base_id}
+        return {f"{base_id}-p{index}" for index in range(1, page_count + 1)}
+
+    prefix = f"{base_id}-p"
+    suffixed = {
+        recipe_id: page_count
+        for recipe_id, page_count in existing.items()
+        if recipe_id.startswith(prefix) and recipe_id[len(prefix) :].isdigit()
+    }
+    if not suffixed:
+        return set()
+    page_counts = [count for count in suffixed.values() if count > 0]
+    if page_counts:
+        expected_count = max(page_counts)
+        return {f"{base_id}-p{index}" for index in range(1, expected_count + 1)}
+    return set(suffixed)
+
+
+def _skip_decision(
+    base_id: str,
+    existing: Mapping[str, int],
+    edited_ids: set[str] | None,
+    *,
+    overwrite_existing: bool,
+    force_overwrite_edited: bool,
+) -> tuple[str, list[str]] | None:
+    expected_ids = _expected_recipe_ids(base_id, existing)
+    if not expected_ids:
+        return None
+    complete = expected_ids <= existing.keys()
+    if not overwrite_existing:
+        return ("seeded", [base_id]) if complete else None
+    if (
+        complete
+        and not force_overwrite_edited
+        and edited_ids is not None
+        and expected_ids <= edited_ids
+    ):
+        return ("edited", sorted(expected_ids))
+    return None
+
+
+def _log_skip_decision(
+    image_path: Path, decision: tuple[str, list[str]]
+) -> None:
+    kind, recipe_ids = decision
+    if kind == "edited":
+        logger.warning(
+            "Refusing to overwrite family-edited recipe(s) %s from %s; "
+            "pass --force-overwrite-edited to override.",
+            ", ".join(recipe_ids),
+            image_path,
+        )
+    else:
+        logger.info(
+            "Skipping already-seeded file %s (%s)", image_path, recipe_ids[0]
+        )
+
+
+def _record_seeded_ids(
+    existing_ids: Mapping[str, int] | set[str] | None,
+    recipe_ids: set[str],
+    page_count: int,
+) -> None:
+    if existing_ids is None or not recipe_ids:
+        return
+    if isinstance(existing_ids, MutableMapping):
+        for recipe_id in recipe_ids:
+            existing_ids[recipe_id] = page_count
+    elif isinstance(existing_ids, set):
+        existing_ids.update(recipe_ids)
+
+
+def _base_id(data: bytes) -> str:
+    return f"seed-{hashlib.sha256(data).hexdigest()[:32]}"
+
+
 def seed_file(
     client: httpx.Client,
     image_path: Path,
@@ -276,16 +452,72 @@ def seed_file(
     bucket: str,
     max_new_tokens: int,
     author: str = "Jane Moore",
-    existing_ids: set[str] | None = None,
+    existing_ids: Mapping[str, int] | set[str] | None = None,
+    edited_ids: set[str] | None = None,
+    overwrite_existing: bool = False,
+    force_overwrite_edited: bool = False,
 ) -> int:
     data = image_path.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
-    base_id = f"seed-{digest[:32]}"
+    base_id = _base_id(data)
 
-    if existing_ids is not None and (
-        base_id in existing_ids or f"{base_id}-p1" in existing_ids
-    ):
-        logger.info("Skipping already-seeded file %s (%s)", image_path, base_id)
+    existing_metadata = _normalize_existing_seeds(existing_ids)
+    if existing_metadata is not None:
+        decision = _skip_decision(
+            base_id,
+            existing_metadata,
+            edited_ids,
+            overwrite_existing=overwrite_existing,
+            force_overwrite_edited=force_overwrite_edited,
+        )
+        if decision is not None:
+            _log_skip_decision(image_path, decision)
+            return 0
+
+    # Run OCR before uploading anything to R2 so an OCR failure cannot leave
+    # orphaned objects behind.
+    pages = cloud_worker.process_job(
+        image_path.name,
+        data,
+        ocr,
+        max_new_tokens,
+    )
+
+    page_plan: list[tuple[str, ProcessedPage]] = []
+    skipped_existing: list[str] = []
+    skipped_edited: list[str] = []
+    for page in pages:
+        recipe_id = (
+            base_id if len(pages) == 1 else f"{base_id}-p{page.page_number}"
+        )
+        is_existing = existing_metadata is not None and recipe_id in existing_metadata
+        if is_existing:
+            if not overwrite_existing:
+                skipped_existing.append(recipe_id)
+                continue
+            if (
+                not force_overwrite_edited
+                and edited_ids is not None
+                and recipe_id in edited_ids
+            ):
+                skipped_edited.append(recipe_id)
+                continue
+        page_plan.append((recipe_id, page))
+
+    if skipped_existing:
+        logger.info(
+            "Skipping already-seeded recipe page(s) %s from %s",
+            ", ".join(sorted(skipped_existing)),
+            image_path,
+        )
+    if skipped_edited:
+        logger.warning(
+            "Refusing to overwrite family-edited recipe(s) %s from %s; "
+            "pass --force-overwrite-edited to override.",
+            ", ".join(sorted(skipped_edited)),
+            image_path,
+        )
+    if not page_plan:
         return 0
 
     object_key = f"originals/seed/{digest[:24]}/{_safe_filename(image_path.name)}"
@@ -298,16 +530,7 @@ def seed_file(
         _content_type(image_path),
     )
 
-    pages = cloud_worker.process_job(
-        image_path.name,
-        data,
-        ocr,
-        max_new_tokens,
-    )
-    for page in pages:
-        recipe_id = (
-            base_id if len(pages) == 1 else f"{base_id}-p{page.page_number}"
-        )
+    for recipe_id, page in page_plan:
         display_key = ""
         if page.display_jpeg is not None:
             display_key = (
@@ -336,6 +559,7 @@ def seed_file(
                 author=author,
             ),
         )
+        _record_seeded_ids(existing_ids, {recipe_id}, len(pages))
         logger.info(
             "Seeded recipe %s from %s (page %s/%s)",
             recipe_id,
@@ -343,7 +567,7 @@ def seed_file(
             page.page_number,
             page.page_count,
         )
-    return len(pages)
+    return len(page_plan)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -398,7 +622,23 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--skip-existing",
         action="store_true",
-        help="Skip files whose deterministic seed ID already exists in D1",
+        help=(
+            "Skip files whose deterministic seed ID already exists in D1 "
+            "(default; retained for backwards compatibility)"
+        ),
+    )
+    parser.add_argument(
+        "--overwrite-existing",
+        action="store_true",
+        help="Update recipes that already exist in D1 instead of skipping them",
+    )
+    parser.add_argument(
+        "--force-overwrite-edited",
+        action="store_true",
+        help=(
+            "Allow --overwrite-existing to overwrite recipes that have human "
+            "edits in recipe_edits"
+        ),
     )
     return parser.parse_args(argv)
 
@@ -406,6 +646,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     configure_logging()
+
+    if args.overwrite_existing and args.skip_existing:
+        logger.error("--skip-existing and --overwrite-existing cannot be combined.")
+        return 2
 
     missing = [
         name
@@ -443,22 +687,57 @@ def main(argv: list[str] | None = None) -> int:
     seeded_pages = 0
     ocr: Any | None = None
     with build_cloudflare_client(args.token) as client:
-        existing_ids: set[str] | None = None
-        if args.skip_existing:
+        try:
+            existing_ids = fetch_existing_seed_ids(
+                client, args.account_id, args.database_id
+            )
+            logger.info("Found %d existing seeded recipe(s) in D1", len(existing_ids))
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("Failed to query existing seed IDs: %s", exc)
+            return 1
+
+        edited_ids: set[str] | None = None
+        if args.overwrite_existing and not args.force_overwrite_edited:
             try:
-                existing_ids = fetch_existing_seed_ids(
+                edited_ids = fetch_edited_recipe_ids(
                     client, args.account_id, args.database_id
                 )
-                logger.info(
-                    "Found %d existing seeded recipe(s) in D1", len(existing_ids)
-                )
             except Exception as exc:  # noqa: BLE001
-                logger.exception("Failed to query existing seed IDs: %s", exc)
+                logger.exception("Failed to query edited recipe IDs: %s", exc)
                 return 1
 
+        pending_images: list[Path] = []
+        for image_path in images:
+            try:
+                base_id = _base_id(image_path.read_bytes())
+            except OSError as exc:
+                failures += 1
+                logger.exception("Failed to read %s: %s", image_path, exc)
+                continue
+            decision = _skip_decision(
+                base_id,
+                existing_ids,
+                edited_ids,
+                overwrite_existing=args.overwrite_existing,
+                force_overwrite_edited=args.force_overwrite_edited,
+            )
+            if decision is not None:
+                _log_skip_decision(image_path, decision)
+                continue
+            pending_images.append(image_path)
+
+        if not pending_images:
+            logger.info("Nothing to seed; %d file(s) skipped.", len(images))
+            return 1 if failures else 0
+
         try:
-            for index, image_path in enumerate(images, start=1):
-                logger.info("Seeding file %d/%d: %s", index, len(images), image_path)
+            for index, image_path in enumerate(pending_images, start=1):
+                logger.info(
+                    "Seeding file %d/%d: %s",
+                    index,
+                    len(pending_images),
+                    image_path,
+                )
                 try:
                     if ocr is None:
                         ocr = run_ocr.build_ocr(device=args.device)
@@ -472,6 +751,9 @@ def main(argv: list[str] | None = None) -> int:
                         max_new_tokens=max_new_tokens,
                         author=author,
                         existing_ids=existing_ids,
+                        edited_ids=edited_ids,
+                        overwrite_existing=args.overwrite_existing,
+                        force_overwrite_edited=args.force_overwrite_edited,
                     )
                 except Exception as exc:  # noqa: BLE001 - keep seeding remaining files
                     failures += 1

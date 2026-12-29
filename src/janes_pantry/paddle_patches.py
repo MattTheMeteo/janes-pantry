@@ -67,10 +67,13 @@ def install_truncation_monitor() -> None:
 def install_truncation_monitor_on(model_cls: type[Any]) -> None:
     """Wrap ``model_cls.generate`` to set ``_janes_pantry_truncated`` on truncation."""
     original_generate = model_cls.generate
+    if getattr(original_generate, "_janes_pantry_truncation_monitor", False):
+        return
 
     def generate(self: Any, inputs: Any, **kwargs: Any) -> Any:
         result = original_generate(self, inputs, **kwargs)
-        if kwargs.get("max_new_tokens") is None:
+        max_new_tokens = kwargs.get("max_new_tokens")
+        if max_new_tokens is None:
             return result
 
         ids = result[0] if isinstance(result, tuple) else result
@@ -88,10 +91,17 @@ def install_truncation_monitor_on(model_cls: type[Any]) -> None:
         rows = ids.tolist()
         if rows and not isinstance(rows[0], list):
             rows = [rows]
-        if any(not eos_ids.intersection(row) for row in rows):
+
+        def row_truncated(row: list[int]) -> bool:
+            if not row or eos_ids.intersection(row):
+                return False
+            return len(row) >= max_new_tokens
+
+        if any(row_truncated(row) for row in rows):
             setattr(self, "_janes_pantry_truncated", True)  # noqa: B010
         return result
 
+    setattr(generate, "_janes_pantry_truncation_monitor", True)  # noqa: B010
     model_cls.generate = generate
 
 

@@ -1,6 +1,6 @@
 import adapter from '@sveltejs/adapter-cloudflare';
 import { sveltekit } from '@sveltejs/kit/vite';
-import { defineConfig } from 'vite';
+import { defineConfig } from 'vite-plus';
 
 export default defineConfig({
 	plugins: [
@@ -12,5 +12,14 @@ export default defineConfig({
 			},
 			adapter: adapter({ persistState: { path: '.cloudflare/state' } })
 		})
-	]
+	],
+	fmt: {
+		useTabs: true,
+		singleQuote: true,
+		trailingComma: 'none',
+		ignorePatterns: ['.svelte-kit', '.cloudflare', 'build', 'migrations', 'seed']
+	},
+	lint: {
+		ignorePatterns: ['.svelte-kit', '.cloudflare', 'build']
+	}
 });

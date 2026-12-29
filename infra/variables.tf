@@ -9,8 +9,9 @@ variable "site_domain" {
   default     = ""
 }
 
-variable "family_emails" {
-  description = "Email addresses allowed to access Jane's Pantry through Cloudflare Access"
-  type        = list(string)
-  default     = []
+variable "state_encryption_passphrase" {
+  description = "Passphrase used to encrypt OpenTofu state and plan files. Provide via TF_VAR_state_encryption_passphrase (e.g. from 1Password); must be at least 16 characters."
+  type        = string
+  sensitive   = true
+  default     = ""
 }

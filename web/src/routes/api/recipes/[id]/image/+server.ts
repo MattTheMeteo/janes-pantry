@@ -27,6 +27,8 @@ export const GET: RequestHandler = async ({ params, request }) => {
 
 	const headers = new Headers();
 	object.writeHttpMetadata(headers);
+	headers.delete('content-disposition');
+	headers.delete('content-language');
 	const rawType = headers.get('content-type')?.toLowerCase() ?? '';
 	if (!rawType.startsWith('image/') && rawType !== 'application/pdf') {
 		headers.set('content-type', 'application/octet-stream');

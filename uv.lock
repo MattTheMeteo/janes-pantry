@@ -1107,7 +1107,7 @@ dev = [
 requires-dist = [
     { name = "httpx", specifier = ">=0.28.0" },
     { name = "numpy", specifier = ">=2.3.5" },
-    { name = "paddleocr", extras = ["all"], specifier = ">=3.8.0" },
+    { name = "paddleocr", extras = ["all"], specifier = ">=3.8.0,<3.9.0" },
     { name = "paddlepaddle-gpu", specifier = "==3.4.0", index = "https://www.paddlepaddle.org.cn/packages/stable/cu130/" },
     { name = "pillow", specifier = ">=13.0.0" },
     { name = "pillow-heif", specifier = ">=1.9.0" },

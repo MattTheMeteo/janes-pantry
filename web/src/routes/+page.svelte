@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { goto } from '$app/navigation';
+	import { untrack } from 'svelte';
+	import { afterNavigate, goto } from '$app/navigation';
 	import RecipeDropzone from '#lib/components/RecipeDropzone.svelte';
 	import type { PageProps } from './$types';
 
@@ -7,17 +8,29 @@
 	let pendingJobs = $derived(
 		data.jobCounts ? data.jobCounts.queued + data.jobCounts.processing : 0
 	);
-	let searchValue = $derived(data.query);
+	let searchValue = $state(untrack(() => data.query));
+	let searchFocused = false;
 	let debounceTimer: ReturnType<typeof setTimeout> | undefined;
 
 	$effect(() => {
 		return () => clearTimeout(debounceTimer);
 	});
 
-	function buildFilterUrl(q: string, author: string): string {
+	afterNavigate(({ type, to }) => {
+		// Keep the input synced with the URL unless an older debounced goto
+		// resolves while the user is still actively typing.
+		if (searchFocused && type === 'goto') return;
+		const nextQuery = (to?.url.searchParams.get('q') ?? '').trim();
+		if (nextQuery !== searchValue) {
+			searchValue = nextQuery;
+		}
+	});
+
+	function buildFilterUrl(q: string, author: string, page = 1): string {
 		const params = new URLSearchParams();
 		if (q.trim()) params.set('q', q.trim());
 		if (author.trim()) params.set('author', author.trim());
+		if (page > 1) params.set('page', String(page));
 		const qs = params.toString();
 		return qs ? `/?${qs}` : '/';
 	}
@@ -27,11 +40,26 @@
 		searchValue = value;
 		clearTimeout(debounceTimer);
 		debounceTimer = setTimeout(() => {
+			debounceTimer = undefined;
+			if (value.trim() === data.query) return;
 			void goto(buildFilterUrl(value, data.author), {
 				replace: true,
 				reset: false
 			});
 		}, 240);
+	}
+
+	function onSearchSubmit() {
+		clearTimeout(debounceTimer);
+		debounceTimer = undefined;
+	}
+
+	function onSearchFocus() {
+		searchFocused = true;
+	}
+
+	function onSearchBlur() {
+		searchFocused = false;
 	}
 
 	function pickRandomRecipe() {
@@ -71,14 +99,12 @@
 	<section class={{ hero: true, 'hero-public': !data.user }}>
 		<div class="hero-copy">
 			<h1>Livingston Family Recipes</h1>
-			<p class="lede">
-				These are recipes assembled from my grandmother's recipe box.
-			</p>
+			<p class="lede">These are recipes assembled from my grandmother's recipe box.</p>
 			<div class="hero-actions">
 				{#if data.user}
 					<a class="btn secondary" href="/activity">View activity</a>
 				{/if}
-				{#if data.recipes.length > 1}
+				{#if data.totalCount > 1}
 					<button class="btn secondary" type="button" onclick={pickRandomRecipe}>
 						Pick a recipe for me
 					</button>
@@ -93,7 +119,7 @@
 
 		{#if data.user}
 			<div class="hero-box">
-				<RecipeDropzone variant="box" action="/upload" recipeCount={data.recipes.length} />
+				<RecipeDropzone variant="box" action="/upload" recipeCount={data.totalCount} />
 			</div>
 		{/if}
 	</section>
@@ -102,20 +128,22 @@
 <section class="recipe-section" aria-label="Recipes">
 	<div class="section-head">
 		<div>
-			<h2>{data.query ? 'Search results' : data.author ? `Recipes by ${data.author}` : 'Recipe box'}</h2>
+			<h2>
+				{data.query ? 'Search results' : data.author ? `Recipes by ${data.author}` : 'Recipe box'}
+			</h2>
 			<p>
 				{#if data.query}
-					{data.recipes.length}
-					{data.recipes.length === 1 ? 'recipe matches' : 'recipes match'} “{data.query}”
-					{#if data.author} by {data.author}{/if}
-				{:else if data.recipes.length}
-					{data.recipes.length} saved recipe{data.recipes.length === 1 ? '' : 's'}
+					{data.totalCount}
+					{data.totalCount === 1 ? 'recipe matches' : 'recipes match'} “{data.query}”
+					{#if data.author}by {data.author}{/if}
+				{:else if data.totalCount}
+					{data.totalCount} saved recipe{data.totalCount === 1 ? '' : 's'}
 				{:else}
 					Nothing tucked away yet.
 				{/if}
 			</p>
 		</div>
-		<form class="search" method="GET" action="/">
+		<form class="search" method="GET" action="/" onsubmit={onSearchSubmit}>
 			{#if data.author}
 				<input type="hidden" name="author" value={data.author} />
 			{/if}
@@ -125,6 +153,8 @@
 				type="search"
 				value={searchValue}
 				oninput={onSearchInput}
+				onfocus={onSearchFocus}
+				onblur={onSearchBlur}
 				placeholder="Search recipes or ingredients"
 				aria-label="Search recipes or ingredients"
 			/>
@@ -137,6 +167,7 @@
 			<a
 				href={buildFilterUrl(data.query, '')}
 				class={{ 'author-chip': true, active: !data.author }}
+				aria-current={!data.author ? 'page' : undefined}
 			>
 				All cooks
 			</a>
@@ -144,6 +175,7 @@
 				<a
 					href={buildFilterUrl(data.query, author)}
 					class={{ 'author-chip': true, active: data.author === author }}
+					aria-current={data.author === author ? 'page' : undefined}
 				>
 					{author}
 				</a>
@@ -156,8 +188,8 @@
 			<h2>Recipe box is empty</h2>
 			{#if data.user}
 				<p>
-					Upload a photo of a recipe card, clipping, or PDF. It will wait in the activity
-					queue until it's read.
+					Upload a photo of a recipe card, clipping, or PDF. It will wait in the activity queue
+					until it's read.
 				</p>
 				<a class="btn" href="/upload">Add the first recipe</a>
 			{:else}
@@ -191,19 +223,51 @@
 						<h3>{recipe.title}</h3>
 						{#if recipe.match_snippet}
 							<p class="snippet">
-								{#each snippetParts(recipe.match_snippet) as part, idx (idx)}{#if part.mark}<mark>{part.text}</mark>{:else}{part.text}{/if}{/each}
+								{#each snippetParts(recipe.match_snippet) as part, idx (idx)}
+									{#if part.mark}<mark>{part.text}</mark>{:else}{part.text}{/if}
+								{/each}
 							</p>
 						{:else}
 							<p class="snippet">{previewText(recipe.preview) || 'No preview yet.'}</p>
 						{/if}
 						<div class="recipe-foot">
 							<span class="recipe-author">By {recipe.author}</span>
-							<span class="source-name">{recipe.source_filename}</span>
+							{#if data.user && recipe.source_filename}
+								<span class="source-name">{recipe.source_filename}</span>
+							{/if}
 						</div>
 					</div>
 				</a>
 			{/each}
 		</div>
+	{/if}
+
+	{#if data.totalPages > 1}
+		<nav class="pagination" aria-label="Recipe pages">
+			{#if data.page > 1}
+				<a
+					class="page-link"
+					href={buildFilterUrl(data.query, data.author, data.page - 1)}
+					rel="prev"
+				>
+					← Previous
+				</a>
+			{:else}
+				<span class="page-link disabled" aria-disabled="true">← Previous</span>
+			{/if}
+			<span class="page-status">Page {data.page} of {data.totalPages}</span>
+			{#if data.page < data.totalPages}
+				<a
+					class="page-link"
+					href={buildFilterUrl(data.query, data.author, data.page + 1)}
+					rel="next"
+				>
+					Next →
+				</a>
+			{:else}
+				<span class="page-link disabled" aria-disabled="true">Next →</span>
+			{/if}
+		</nav>
 	{/if}
 </section>
 
@@ -474,6 +538,52 @@
 	.recipe-author {
 		color: var(--ink-soft);
 		font-weight: 700;
+	}
+
+	.pagination {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 14px;
+		margin-top: 30px;
+		padding-top: 18px;
+		border-top: 1px solid var(--line);
+	}
+
+	.page-link {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		min-height: 40px;
+		padding: 8px 14px;
+		border: 1px solid var(--line-strong);
+		border-radius: 4px;
+		background: var(--card);
+		color: var(--plum);
+		font-size: 13px;
+		font-weight: 700;
+		text-decoration: none;
+		transition:
+			background 0.15s ease,
+			border-color 0.15s ease;
+	}
+
+	a.page-link:hover {
+		background: var(--lilac-soft);
+		border-color: var(--violet);
+	}
+
+	.page-link.disabled {
+		opacity: 0.5;
+		color: var(--muted);
+		cursor: default;
+	}
+
+	.page-status {
+		font-size: 13px;
+		font-weight: 600;
+		color: var(--muted);
+		white-space: nowrap;
 	}
 
 	@media (max-width: 960px) {

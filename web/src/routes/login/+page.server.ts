@@ -7,7 +7,11 @@ function safeNext(raw: string | null, origin: string): string {
 	}
 	try {
 		const parsed = new URL(raw, origin);
-		if (parsed.origin !== origin || parsed.pathname === '/login') {
+		if (
+			parsed.origin !== origin ||
+			parsed.pathname === '/login' ||
+			parsed.pathname.startsWith('/login/')
+		) {
 			return '/';
 		}
 		return `${parsed.pathname}${parsed.search}${parsed.hash}`;

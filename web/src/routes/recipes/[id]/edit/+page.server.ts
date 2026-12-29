@@ -3,25 +3,30 @@ import {
 	deleteRecipe,
 	getEnv,
 	getRecipe,
+	RecipeConflictError,
 	updateRecipe,
 	type RecipeEditBlock
 } from '#lib/server/db';
 import type { Actions, PageServerLoad } from './$types';
 
+const MAX_TITLE_LENGTH = 160;
+
 export const load: PageServerLoad = async ({ params, locals }) => {
 	if (!locals.user) {
-		throw redirect(
-			303,
-			`/login?next=${encodeURIComponent(`/recipes/${params.id}/edit`)}`
-		);
+		throw redirect(303, `/login?next=${encodeURIComponent(`/recipes/${params.id}/edit`)}`);
 	}
 	const env = getEnv();
-	const recipe = await getRecipe(env, params.id);
-	if (!recipe) {
+	const [recipe, updatedRow] = await Promise.all([
+		getRecipe(env, params.id),
+		env.DB.prepare('SELECT updated_at FROM recipes WHERE id = ?')
+			.bind(params.id)
+			.first<{ updated_at: string }>()
+	]);
+	if (!recipe || !updatedRow) {
 		error(404, 'Recipe not found');
 	}
 	return {
-		recipe,
+		recipe: { ...recipe, updated_at: updatedRow.updated_at },
 		defaultUserName: locals.user.name
 	};
 };
@@ -57,6 +62,11 @@ export const actions: Actions = {
 		const labels = formData.getAll('label').map((value) => String(value));
 		const orders = formData.getAll('order').map((value) => String(value));
 		const boxes = formData.getAll('box').map((value) => String(value));
+		const expectedUpdatedAtRaw = formData.get('expectedUpdatedAt');
+		const expectedUpdatedAt =
+			typeof expectedUpdatedAtRaw === 'string' && expectedUpdatedAtRaw !== ''
+				? expectedUpdatedAtRaw
+				: undefined;
 
 		if (!locals.user) {
 			return fail(401, {
@@ -89,10 +99,47 @@ export const actions: Actions = {
 			text
 		}));
 
+		const trimmedTitle = title.trim();
+		if (!trimmedTitle) {
+			return fail(400, {
+				error: 'Recipe title cannot be empty.',
+				title,
+				author,
+				editorName,
+				blocks
+			});
+		}
+		if (trimmedTitle.length > MAX_TITLE_LENGTH) {
+			return fail(400, {
+				error: `Recipe title must be ${MAX_TITLE_LENGTH} characters or fewer.`,
+				title,
+				author,
+				editorName,
+				blocks
+			});
+		}
+
 		const env = getEnv();
 		try {
-			await updateRecipe(env, params.id, { title, author, editorName, blocks });
+			await updateRecipe(env, params.id, {
+				title,
+				author,
+				editorName,
+				blocks,
+				userId: locals.user.id,
+				expectedUpdatedAt
+			});
 		} catch (err) {
+			if (err instanceof RecipeConflictError) {
+				return fail(409, {
+					error:
+						'Someone else saved changes to this recipe while you were editing. Reload to see the latest version before saving again.',
+					title,
+					author,
+					editorName,
+					blocks
+				});
+			}
 			return fail(400, {
 				error: err instanceof Error ? err.message : 'Could not save recipe.',
 				title,
@@ -102,12 +149,15 @@ export const actions: Actions = {
 			});
 		}
 
-		throw redirect(303, `/recipes/${params.id}?saved=1`);
+		throw redirect(303, `/recipes/${encodeURIComponent(params.id)}?saved=1`);
 	},
 
 	delete: async ({ params, locals }) => {
 		if (!locals.user) {
 			return fail(401, { error: 'Family sign-in is required to delete recipes.' });
+		}
+		if (!locals.user.isAdmin) {
+			return fail(403, { error: 'Only an admin can delete recipes.' });
 		}
 		const env = getEnv();
 		const deleted = await deleteRecipe(env, params.id);

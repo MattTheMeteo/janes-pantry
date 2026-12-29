@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { basename } from 'node:path';
+import { basename, relative, resolve } from 'node:path';
 
 const config = '.svelte-kit/cloudflare/wrangler.json';
 if (!existsSync(config)) {
@@ -42,8 +42,14 @@ function applyFile(file) {
 	execFileSync(wrangler, [...baseArgs, '--file', file], { stdio: 'inherit', env });
 }
 
-const migrations = files.filter((file) => file.startsWith('migrations/'));
-const otherFiles = files.filter((file) => !file.startsWith('migrations/'));
+const normalizedFiles = files.map((file) => ({
+	file,
+	normalized: relative(process.cwd(), resolve(file)).replaceAll('\\', '/')
+}));
+const migrations = normalizedFiles.filter(({ normalized }) => normalized.startsWith('migrations/'));
+const otherFiles = normalizedFiles.filter(
+	({ normalized }) => !normalized.startsWith('migrations/')
+);
 
 if (migrations.length > 0) {
 	runCommand(
@@ -55,20 +61,20 @@ if (migrations.length > 0) {
 	const rows = runCommand('SELECT name FROM _migrations')[0]?.results ?? [];
 	const applied = new Set(rows.map((row) => row.name));
 
-	for (const file of migrations) {
-		const name = basename(file);
+	for (const { normalized } of migrations) {
+		const name = basename(normalized);
 		if (applied.has(name)) {
-			console.log(`Skipping ${file} (already applied).`);
+			console.log(`Skipping ${normalized} (already applied).`);
 			continue;
 		}
-		console.log(`Applying ${file} to local D1 database...`);
-		applyFile(file);
+		console.log(`Applying ${normalized} to local D1 database...`);
+		applyFile(normalized);
 		const escaped = name.replaceAll("'", "''");
 		runCommand(`INSERT INTO _migrations (name) VALUES ('${escaped}')`);
 	}
 }
 
-for (const file of otherFiles) {
-	console.log(`Applying ${file} to local D1 database...`);
-	applyFile(file);
+for (const { normalized } of otherFiles) {
+	console.log(`Applying ${normalized} to local D1 database...`);
+	applyFile(normalized);
 }

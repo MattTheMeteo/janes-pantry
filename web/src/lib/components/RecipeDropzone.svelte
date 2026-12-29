@@ -2,14 +2,33 @@
 	import { enhance } from '$app/forms';
 	import FlowerMark from '#lib/components/FlowerMark.svelte';
 
+	const ACCEPT_ATTRIBUTE =
+		'.jpg,.jpeg,.png,.webp,.heic,.heif,.tif,.tiff,.bmp,.pdf,image/jpeg,image/png,image/webp,image/heic,image/heif,image/tiff,image/bmp,application/pdf';
+	const ALLOWED_EXTENSIONS = [
+		'.jpg',
+		'.jpeg',
+		'.png',
+		'.webp',
+		'.heic',
+		'.heif',
+		'.tif',
+		'.tiff',
+		'.bmp',
+		'.pdf'
+	];
+
 	let {
 		variant = 'box',
 		action = '/upload',
-		recipeCount = 0
+		recipeCount = 0,
+		maxBytes = 25 * 1024 * 1024,
+		showServerErrors = variant !== 'panel'
 	}: {
 		variant?: 'box' | 'panel';
 		action?: string;
 		recipeCount?: number;
+		maxBytes?: number;
+		showServerErrors?: boolean;
 	} = $props();
 
 	let selectedFile = $state('');
@@ -19,9 +38,45 @@
 	let dragDepth = 0;
 	let fileInput = $state<HTMLInputElement>();
 
+	function formatMb(bytes: number) {
+		const mb = bytes / (1024 * 1024);
+		return Number.isInteger(mb) ? `${mb}` : mb.toFixed(1);
+	}
+
+	const maxMb = $derived(formatMb(maxBytes));
+
+	function validateFile(file: File): string {
+		if (file.size === 0) {
+			return 'That file is empty. Choose a non-empty photo or PDF.';
+		}
+		if (file.size > maxBytes) {
+			return `${file.name} is too large. Please choose a file under ${maxMb} MB.`;
+		}
+		const name = file.name.toLowerCase();
+		const dot = name.lastIndexOf('.');
+		const extension = dot >= 0 ? name.slice(dot) : '';
+		if (!ALLOWED_EXTENSIONS.includes(extension)) {
+			return 'Unsupported file type. Choose a JPG, PNG, WebP, HEIC, HEIF, TIFF, BMP, or PDF.';
+		}
+		return '';
+	}
+
 	function onFilesChange(event: Event) {
 		const input = event.currentTarget as HTMLInputElement;
-		selectedFile = input.files?.[0]?.name ?? '';
+		const file = input.files?.[0];
+		if (!file) {
+			selectedFile = '';
+			notice = '';
+			return;
+		}
+		const error = validateFile(file);
+		if (error) {
+			input.value = '';
+			selectedFile = '';
+			notice = error;
+			return;
+		}
+		selectedFile = file.name;
 		notice = '';
 	}
 
@@ -54,12 +109,20 @@
 			notice = 'One file at a time, please.';
 			return;
 		}
+		const file = dropped[0];
+		const error = validateFile(file);
+		if (error) {
+			if (fileInput) fileInput.value = '';
+			selectedFile = '';
+			notice = error;
+			return;
+		}
 		if (fileInput) {
 			const transfer = new DataTransfer();
-			transfer.items.add(dropped[0]);
+			transfer.items.add(file);
 			fileInput.files = transfer.files;
 		}
-		selectedFile = dropped[0].name;
+		selectedFile = file.name;
 		notice = '';
 	}
 
@@ -76,15 +139,24 @@
 		method="POST"
 		{action}
 		enctype="multipart/form-data"
-		{@attach enhance(() => {
+		{@attach enhance(({ cancel }) => {
+			const file = fileInput?.files?.[0];
+			const error = file ? validateFile(file) : '';
+			if (error) {
+				if (fileInput) fileInput.value = '';
+				selectedFile = '';
+				notice = error;
+				cancel();
+				return;
+			}
 			submitting = true;
 			notice = '';
 			return async ({ result, update }) => {
 				submitting = false;
 				if (result.type === 'failure' && typeof result.data?.error === 'string') {
-					notice = result.data.error;
+					if (showServerErrors) notice = result.data.error;
 				} else if (result.type === 'error') {
-					notice = 'Upload failed. Please try again.';
+					if (showServerErrors) notice = 'Upload failed. Please try again.';
 				}
 				await update();
 			};
@@ -127,14 +199,14 @@
 					bind:this={fileInput}
 					type="file"
 					name="file"
-					accept=".jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff,.heic,.heif,.pdf,image/*,application/pdf"
+					accept={ACCEPT_ATTRIBUTE}
 					required
 					onchange={onFilesChange}
 				/>
 			</label>
 			<div class="box-foot">
 				<span class={{ 'box-note': true, error: notice !== '' }} role="status">
-					{notice || (selectedFile ? 'Ready to add' : 'One file at a time · up to 50 MB')}
+					{notice || (selectedFile ? 'Ready to add' : `One file at a time · up to ${maxMb} MB`)}
 				</span>
 				<div class="box-actions">
 					{#if selectedFile && !submitting}
@@ -153,15 +225,24 @@
 		method="POST"
 		{action}
 		enctype="multipart/form-data"
-		{@attach enhance(() => {
+		{@attach enhance(({ cancel }) => {
+			const file = fileInput?.files?.[0];
+			const error = file ? validateFile(file) : '';
+			if (error) {
+				if (fileInput) fileInput.value = '';
+				selectedFile = '';
+				notice = error;
+				cancel();
+				return;
+			}
 			submitting = true;
 			notice = '';
 			return async ({ result, update }) => {
 				submitting = false;
 				if (result.type === 'failure' && typeof result.data?.error === 'string') {
-					notice = result.data.error;
+					if (showServerErrors) notice = result.data.error;
 				} else if (result.type === 'error') {
-					notice = 'Upload failed. Please try again.';
+					if (showServerErrors) notice = 'Upload failed. Please try again.';
 				}
 				await update();
 			};
@@ -185,14 +266,16 @@
 					<span>Ready to upload. Drop another file to replace it.</span>
 				{:else}
 					<strong>Choose one recipe photo or PDF</strong>
-					<span>JPG, PNG, HEIC, TIFF, WebP, BMP, or PDF. One file at a time, up to 50 MB.</span>
+					<span>
+						JPG, PNG, HEIC, TIFF, WebP, BMP, or PDF. One file at a time, up to {maxMb} MB.
+					</span>
 				{/if}
 			</span>
 			<input
 				bind:this={fileInput}
 				type="file"
 				name="file"
-				accept=".jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff,.heic,.heif,.pdf,image/*,application/pdf"
+				accept={ACCEPT_ATTRIBUTE}
 				required
 				onchange={onFilesChange}
 			/>

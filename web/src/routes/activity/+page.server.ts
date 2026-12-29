@@ -22,7 +22,10 @@ export const actions: Actions = {
 		if (!jobId) {
 			return fail(400, { error: 'Missing job ID.' });
 		}
-		await retryJob(getEnv(), jobId);
+		const retried = await retryJob(getEnv(), jobId);
+		if (!retried) {
+			return fail(409, { error: 'Only failed jobs can be retried.' });
+		}
 		return { message: 'Job re-queued for reading.' };
 	},
 
@@ -35,7 +38,16 @@ export const actions: Actions = {
 		if (!jobId) {
 			return fail(400, { error: 'Missing job ID.' });
 		}
-		await deleteJob(getEnv(), jobId);
+		const deleted = await deleteJob(getEnv(), jobId, {
+			userId: locals.user.id,
+			isAdmin: locals.user.isAdmin
+		});
+		if (!deleted) {
+			return fail(409, {
+				error:
+					'Could not remove this job (it may be processing, already gone, or owned by someone else).'
+			});
+		}
 		return { message: 'Job removed from the queue.' };
 	}
 };

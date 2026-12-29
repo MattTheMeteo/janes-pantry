@@ -13,8 +13,45 @@ const ALLOWED_UPLOAD_MIME_TYPES: Record<string, string> = {
 	'.webp': 'image/webp'
 };
 
-export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+const MAX_UPLOAD_MB = 25;
+export const MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024;
+const MAX_FILENAME_LENGTH = 120;
 const STALE_CLAIM_MS = 15 * 60 * 1000;
+const DEFAULT_RECIPE_LIMIT = 60;
+const MAX_RECIPE_LIMIT = 200;
+const MAX_COMMENTS_PER_RECIPE = 200;
+const MAX_EDIT_TITLE_LENGTH = 160;
+const MAX_EDIT_AUTHOR_LENGTH = 120;
+const MAX_EDITOR_NAME_LENGTH = 80;
+const MAX_EDIT_BLOCKS = 500;
+const MAX_BLOCK_TEXT_LENGTH = 20_000;
+const MAX_COMPLETE_PAGES = 50;
+const MAX_PAGE_BLOCKS = 500;
+const MAX_DISPLAY_IMAGE_BYTES = 5 * 1024 * 1024;
+
+export class RecipeConflictError extends Error {
+	constructor(message = 'This recipe was updated by someone else. Please reload and try again.') {
+		super(message);
+		this.name = 'RecipeConflictError';
+	}
+}
+
+export class WorkerValidationError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'WorkerValidationError';
+	}
+}
+
+export interface OwnershipOptions {
+	userId?: string;
+	isAdmin?: boolean;
+}
+
+export interface ListRecipesOptions {
+	limit?: number;
+	offset?: number;
+}
 
 export interface RecipeSummary {
 	id: string;
@@ -62,19 +99,26 @@ export interface RecipeEditInput {
 	author: string;
 	editorName: string;
 	blocks: RecipeEditBlock[];
+	userId?: string;
+	expectedUpdatedAt?: string;
+	preserveHiddenBlocks?: boolean;
 }
 
 export interface RecipeEditSignature {
 	id: string;
 	editor_name: string;
 	edited_at: string;
+	user_id: string;
 }
+
+export type RecipeEdit = RecipeEditSignature;
 
 export interface RecipeComment {
 	id: string;
 	author: string;
 	body: string;
 	created_at: string;
+	user_id: string;
 }
 
 export interface UploadJobRecord {
@@ -89,6 +133,8 @@ export interface UploadJobRecord {
 	updated_at: string;
 	claimed_at: string | null;
 	completed_at: string | null;
+	user_id: string;
+	claim_token: string;
 }
 
 export interface WorkerPagePayload {
@@ -105,6 +151,16 @@ export interface WorkerPagePayload {
 		box?: number[];
 	}>;
 }
+
+export interface WorkerCompletePayload {
+	pages?: WorkerPagePayload[];
+	claim_token?: string;
+}
+
+export type ClaimedJob = Pick<
+	UploadJobRecord,
+	'id' | 'filename' | 'content_type' | 'object_key' | 'claim_token'
+>;
 
 export interface JobCounts {
 	total: number;
@@ -131,7 +187,44 @@ export function hasAllowedUploadSuffix(filename: string): boolean {
 export function sanitizeFilename(filename: string): string {
 	const base = filename.replace(/^.*[\\/]/, '').trim();
 	const cleaned = base.replace(/[^a-zA-Z0-9._ -]+/g, '_');
-	return cleaned || 'upload';
+	const normalized = cleaned || 'upload';
+	if (normalized.length <= MAX_FILENAME_LENGTH) return normalized;
+
+	const dotIndex = normalized.lastIndexOf('.');
+	if (dotIndex > 0) {
+		const extension = normalized.slice(dotIndex);
+		const stem = normalized.slice(0, dotIndex);
+		const safeExtension = extension.slice(0, MAX_FILENAME_LENGTH - 1);
+		const maxStemLength = Math.max(1, MAX_FILENAME_LENGTH - safeExtension.length);
+		return `${stem.slice(0, maxStemLength)}${safeExtension}`;
+	}
+	return normalized.slice(0, MAX_FILENAME_LENGTH);
+}
+
+export function validateFileMagicBytes(bytes: Uint8Array, expectedContentType: string): boolean {
+	const startsWith = (signature: number[], offset = 0): boolean =>
+		bytes.length >= offset + signature.length &&
+		signature.every((value, index) => bytes[offset + index] === value);
+
+	switch (expectedContentType) {
+		case 'image/jpeg':
+			return startsWith([0xff, 0xd8, 0xff]);
+		case 'image/png':
+			return startsWith([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+		case 'application/pdf':
+			return startsWith([0x25, 0x50, 0x44, 0x46, 0x2d]);
+		case 'image/webp':
+			return startsWith([0x52, 0x49, 0x46, 0x46]) && startsWith([0x57, 0x45, 0x42, 0x50], 8);
+		case 'image/bmp':
+			return startsWith([0x42, 0x4d]);
+		case 'image/tiff':
+			return startsWith([0x49, 0x49, 0x2a, 0x00]) || startsWith([0x4d, 0x4d, 0x00, 0x2a]);
+		case 'image/heic':
+		case 'image/heif':
+			return startsWith([0x66, 0x74, 0x79, 0x70], 4);
+		default:
+			return false;
+	}
 }
 
 function normalizeBoolean(value: unknown): boolean {
@@ -147,23 +240,37 @@ export async function listAuthors(env: Env): Promise<string[]> {
 
 export async function listRecipes(
 	env: Env,
-	author?: string
+	author?: string,
+	options: ListRecipesOptions = {}
 ): Promise<RecipeSummary[]> {
 	const trimmedAuthor = author?.trim();
+	const rawLimit = options.limit;
+	const requestedLimit =
+		typeof rawLimit === 'number' && Number.isFinite(rawLimit)
+			? Math.floor(rawLimit)
+			: DEFAULT_RECIPE_LIMIT;
+	const limit = Math.min(Math.max(requestedLimit, 1), MAX_RECIPE_LIMIT);
+	const rawOffset = options.offset;
+	const requestedOffset =
+		typeof rawOffset === 'number' && Number.isFinite(rawOffset) ? Math.floor(rawOffset) : 0;
+	const offset = Math.max(requestedOffset, 0);
+
 	const stmt = trimmedAuthor
 		? env.DB.prepare(
 				`SELECT id, title, author, source_filename, preview, created_at,
 					CASE WHEN display_key != '' OR original_key != '' THEN 1 ELSE 0 END AS has_original
 				 FROM recipes
 				 WHERE author = ?
-				 ORDER BY created_at DESC`
-			).bind(trimmedAuthor)
+				 ORDER BY created_at DESC
+				 LIMIT ? OFFSET ?`
+			).bind(trimmedAuthor, limit, offset)
 		: env.DB.prepare(
 				`SELECT id, title, author, source_filename, preview, created_at,
 					CASE WHEN display_key != '' OR original_key != '' THEN 1 ELSE 0 END AS has_original
 				 FROM recipes
-				 ORDER BY created_at DESC`
-			);
+				 ORDER BY created_at DESC
+				 LIMIT ? OFFSET ?`
+			).bind(limit, offset);
 
 	const { results } = await stmt.all<
 		Omit<RecipeSummary, 'has_original'> & { has_original: unknown }
@@ -175,10 +282,22 @@ export async function listRecipes(
 	}));
 }
 
+export async function countRecipes(env: Env, author?: string): Promise<number> {
+	const trimmedAuthor = author?.trim();
+	const row = trimmedAuthor
+		? await env.DB.prepare('SELECT COUNT(*) AS count FROM recipes WHERE author = ?')
+				.bind(trimmedAuthor)
+				.first<{ count: number }>()
+		: await env.DB.prepare('SELECT COUNT(*) AS count FROM recipes').first<{
+				count: number;
+			}>();
+	return Number(row?.count ?? 0);
+}
+
 function buildFtsQuery(query: string): string | null {
 	const tokens = (query.match(/[\p{L}\p{N}]+/gu) ?? []).slice(0, 10);
 	if (tokens.length === 0) return null;
-	return tokens.map((token) => `${token}*`).join(' ');
+	return tokens.map((token) => `"${token.replaceAll('"', '""')}"*`).join(' ');
 }
 
 export async function searchRecipes(
@@ -195,7 +314,7 @@ export async function searchRecipes(
 				`SELECT r.id, r.title, r.author, r.source_filename, r.preview, r.created_at,
 					CASE WHEN r.display_key != '' OR r.original_key != '' THEN 1 ELSE 0 END AS has_original,
 					snippet(recipes_fts, 2, '«', '»', '…', 16) AS match_snippet,
-					bm25(recipes_fts, 8.0, 1.0) AS rank
+					bm25(recipes_fts, 0.0, 8.0, 1.0) AS rank
 				 FROM recipes_fts
 				 JOIN recipes r ON r.id = recipes_fts.recipe_id
 				 WHERE recipes_fts MATCH ? AND r.author = ?
@@ -206,7 +325,7 @@ export async function searchRecipes(
 				`SELECT r.id, r.title, r.author, r.source_filename, r.preview, r.created_at,
 					CASE WHEN r.display_key != '' OR r.original_key != '' THEN 1 ELSE 0 END AS has_original,
 					snippet(recipes_fts, 2, '«', '»', '…', 16) AS match_snippet,
-					bm25(recipes_fts, 8.0, 1.0) AS rank
+					bm25(recipes_fts, 0.0, 8.0, 1.0) AS rank
 				 FROM recipes_fts
 				 JOIN recipes r ON r.id = recipes_fts.recipe_id
 				 WHERE recipes_fts MATCH ?
@@ -214,39 +333,41 @@ export async function searchRecipes(
 				 LIMIT 100`
 			).bind(ftsQuery);
 
-	const { results } = await stmt.all<
-		Omit<RecipeSummary, 'has_original'> & {
-			has_original: unknown;
-			match_snippet: string | null;
-			rank: number;
-		}
-	>();
+	try {
+		const { results } = await stmt.all<
+			Omit<RecipeSummary, 'has_original'> & {
+				has_original: unknown;
+				match_snippet: string | null;
+				rank: number;
+			}
+		>();
 
-	return (results ?? []).map((row) => ({
-		id: row.id,
-		title: row.title,
-		author: row.author,
-		source_filename: row.source_filename,
-		preview: row.preview,
-		created_at: row.created_at,
-		has_original: normalizeBoolean(row.has_original),
-		match_snippet: row.match_snippet ?? undefined
-	}));
+		return (results ?? []).map((row) => ({
+			id: row.id,
+			title: row.title,
+			author: row.author,
+			source_filename: row.source_filename,
+			preview: row.preview,
+			created_at: row.created_at,
+			has_original: normalizeBoolean(row.has_original),
+			match_snippet: row.match_snippet ?? undefined
+		}));
+	} catch {
+		// Malformed FTS5 queries should not surface as a 500 error.
+		return [];
+	}
 }
 
-export async function getRecipe(
-	env: Env,
-	id: string
-): Promise<RecipeDetail | null> {
+export async function getRecipe(env: Env, id: string): Promise<RecipeDetail | null> {
 	const recipe = await env.DB.prepare(
 		`SELECT id, title, author, source_filename, preview, created_at,
 			original_key, display_key, markdown, source_page_number, source_page_count,
 			CASE WHEN display_key != '' OR original_key != '' THEN 1 ELSE 0 END AS has_original
 		 FROM recipes
 		 WHERE id = ?`
-	).bind(id).first<
-		Omit<RecipeDetail, 'has_original' | 'blocks'> & { has_original: unknown }
-	>();
+	)
+		.bind(id)
+		.first<Omit<RecipeDetail, 'has_original' | 'blocks'> & { has_original: unknown }>();
 
 	if (!recipe) return null;
 
@@ -255,7 +376,9 @@ export async function getRecipe(
 		 FROM recipe_blocks
 		 WHERE recipe_id = ?
 		 ORDER BY block_index ASC`
-	).bind(id).all<RecipeBlock>();
+	)
+		.bind(id)
+		.all<RecipeBlock>();
 
 	return {
 		...recipe,
@@ -274,45 +397,43 @@ export async function listSiblingPages(
 		 FROM recipes
 		 WHERE original_key = ?
 		 ORDER BY source_page_number ASC, id ASC`
-	).bind(originalKey).all<RecipeSiblingPage>();
+	)
+		.bind(originalKey)
+		.all<RecipeSiblingPage>();
 	return results ?? [];
 }
 
-export async function getRecipeImageKey(
-	env: Env,
-	id: string
-): Promise<string | null> {
-	const row = await env.DB.prepare(
-		'SELECT display_key, original_key FROM recipes WHERE id = ?'
-	).bind(id).first<{ display_key: string; original_key: string }>();
+export async function getRecipeImageKey(env: Env, id: string): Promise<string | null> {
+	const row = await env.DB.prepare('SELECT display_key, original_key FROM recipes WHERE id = ?')
+		.bind(id)
+		.first<{ display_key: string; original_key: string }>();
 	if (!row) return null;
 	return row.display_key || row.original_key || null;
 }
 
-export async function listRecipeEdits(
-	env: Env,
-	recipeId: string
-): Promise<RecipeEditSignature[]> {
+export async function listRecipeEdits(env: Env, recipeId: string): Promise<RecipeEditSignature[]> {
 	const { results } = await env.DB.prepare(
-		`SELECT id, editor_name, edited_at
+		`SELECT id, editor_name, edited_at, user_id
 		 FROM recipe_edits
 		 WHERE recipe_id = ?
 		 ORDER BY edited_at DESC, id DESC
 		 LIMIT 50`
-	).bind(recipeId).all<RecipeEditSignature>();
+	)
+		.bind(recipeId)
+		.all<RecipeEditSignature>();
 	return results ?? [];
 }
 
-export async function listRecipeComments(
-	env: Env,
-	recipeId: string
-): Promise<RecipeComment[]> {
+export async function listRecipeComments(env: Env, recipeId: string): Promise<RecipeComment[]> {
 	const { results } = await env.DB.prepare(
-		`SELECT id, author, body, created_at
+		`SELECT id, author, body, created_at, user_id
 		 FROM recipe_comments
 		 WHERE recipe_id = ?
-		 ORDER BY created_at ASC, id ASC`
-	).bind(recipeId).all<RecipeComment>();
+		 ORDER BY created_at ASC, id ASC
+		 LIMIT ?`
+	)
+		.bind(recipeId, MAX_COMMENTS_PER_RECIPE)
+		.all<RecipeComment>();
 	return results ?? [];
 }
 
@@ -320,7 +441,8 @@ export async function addRecipeComment(
 	env: Env,
 	recipeId: string,
 	authorInput: string,
-	bodyInput: string
+	bodyInput: string,
+	userId = ''
 ): Promise<void> {
 	const author = authorInput.trim();
 	const body = bodyInput.trim();
@@ -345,15 +467,11 @@ export async function addRecipeComment(
 	}
 
 	await env.DB.prepare(
-		`INSERT INTO recipe_comments (id, recipe_id, author, body, created_at)
-		 VALUES (?, ?, ?, ?, ?)`
-	).bind(
-		crypto.randomUUID(),
-		recipeId,
-		author,
-		body,
-		new Date().toISOString()
-	).run();
+		`INSERT INTO recipe_comments (id, recipe_id, author, user_id, body, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?)`
+	)
+		.bind(crypto.randomUUID(), recipeId, author, userId.trim(), body, new Date().toISOString())
+		.run();
 }
 
 function buildEditedMarkdown(title: string, blocks: RecipeEditBlock[]): string {
@@ -380,74 +498,110 @@ function buildEditedPreview(title: string, blocks: RecipeEditBlock[]): string {
 	return truncate(texts.join(' · '), 240);
 }
 
-function searchIndexStatements(
-	env: Env,
-	recipeId: string,
-	title: string,
-	body: string
-) {
+function searchIndexStatements(env: Env, recipeId: string, title: string, body: string) {
 	return [
 		env.DB.prepare('DELETE FROM recipes_fts WHERE recipe_id = ?').bind(recipeId),
-		env.DB.prepare(
-			'INSERT INTO recipes_fts (recipe_id, title, body) VALUES (?, ?, ?)'
-		).bind(recipeId, title, body)
+		env.DB.prepare('INSERT INTO recipes_fts (recipe_id, title, body) VALUES (?, ?, ?)').bind(
+			recipeId,
+			title,
+			body
+		)
 	];
 }
 
-export async function updateRecipe(
-	env: Env,
-	id: string,
-	input: RecipeEditInput
-): Promise<void> {
+export async function updateRecipe(env: Env, id: string, input: RecipeEditInput): Promise<void> {
 	const title = input.title.trim();
 	if (!title) {
 		throw new Error('Recipe title cannot be empty.');
+	}
+	if (title.length > MAX_EDIT_TITLE_LENGTH) {
+		throw new Error(`Recipe title must be ${MAX_EDIT_TITLE_LENGTH} characters or fewer.`);
 	}
 	const author = input.author.trim();
 	if (!author) {
 		throw new Error('Recipe author cannot be empty.');
 	}
-	if (author.length > 120) {
-		throw new Error('Recipe author must be 120 characters or fewer.');
+	if (author.length > MAX_EDIT_AUTHOR_LENGTH) {
+		throw new Error(`Recipe author must be ${MAX_EDIT_AUTHOR_LENGTH} characters or fewer.`);
 	}
 	const editorName = input.editorName.trim();
 	if (!editorName) {
 		throw new Error('Please sign this edit with your name.');
 	}
-	if (editorName.length > 80) {
-		throw new Error('Editor name must be 80 characters or fewer.');
+	if (editorName.length > MAX_EDITOR_NAME_LENGTH) {
+		throw new Error(`Editor name must be ${MAX_EDITOR_NAME_LENGTH} characters or fewer.`);
 	}
-	const blocks = input.blocks
-		.map((block) => ({
+	if (!Array.isArray(input.blocks)) {
+		throw new Error('Recipe blocks must be a list.');
+	}
+	if (input.blocks.length > MAX_EDIT_BLOCKS) {
+		throw new Error(`A recipe can have at most ${MAX_EDIT_BLOCKS} blocks.`);
+	}
+	const mappedBlocks = input.blocks.map((block) => {
+		if (!block || typeof block !== 'object') {
+			throw new Error('Invalid recipe block.');
+		}
+		const rawText = typeof block.text === 'string' ? block.text : '';
+		const rawLabel = typeof block.label === 'string' ? block.label : '';
+		if (rawText.length > MAX_BLOCK_TEXT_LENGTH) {
+			throw new Error(`Each block must be ${MAX_BLOCK_TEXT_LENGTH} characters or fewer.`);
+		}
+		return {
 			...block,
-			text: block.text.trim(),
-			label: block.label.trim()
-		}))
-		.filter((block) => block.text.length > 0);
-	if (blocks.length === 0) {
+			text: rawText.trim(),
+			label: rawLabel.trim()
+		};
+	});
+	if (mappedBlocks.length > MAX_EDIT_BLOCKS) {
+		throw new Error(`A recipe can have at most ${MAX_EDIT_BLOCKS} blocks.`);
+	}
+	const nonEmptyBlocks = mappedBlocks.filter((block) => block.text.length > 0);
+	if (nonEmptyBlocks.length === 0) {
 		throw new Error('A recipe needs at least one non-empty text block.');
 	}
+	const blocks = input.preserveHiddenBlocks ? mappedBlocks : nonEmptyBlocks;
 
-	const existing = await env.DB.prepare('SELECT id FROM recipes WHERE id = ?')
+	const existing = await env.DB.prepare('SELECT id, updated_at FROM recipes WHERE id = ?')
 		.bind(id)
-		.first<{ id: string }>();
+		.first<{ id: string; updated_at: string }>();
 	if (!existing) {
 		throw new Error('Recipe not found.');
+	}
+	const hasExpectedUpdatedAt = input.expectedUpdatedAt !== undefined;
+	if (hasExpectedUpdatedAt && input.expectedUpdatedAt !== existing.updated_at) {
+		throw new RecipeConflictError();
 	}
 
 	const now = new Date().toISOString();
 	const markdown = buildEditedMarkdown(title, blocks);
 	const preview = buildEditedPreview(title, blocks);
+	const updateResult = hasExpectedUpdatedAt
+		? await env.DB.prepare(
+				`UPDATE recipes
+				 SET title = ?, author = ?, markdown = ?, preview = ?, updated_at = ?
+				 WHERE id = ? AND updated_at = ?`
+			)
+				.bind(title, author, markdown, preview, now, id, input.expectedUpdatedAt)
+				.run()
+		: await env.DB.prepare(
+				`UPDATE recipes
+				 SET title = ?, author = ?, markdown = ?, preview = ?, updated_at = ?
+				 WHERE id = ?`
+			)
+				.bind(title, author, markdown, preview, now, id)
+				.run();
+	if ((updateResult.meta.changes ?? 0) === 0) {
+		if (hasExpectedUpdatedAt) {
+			throw new RecipeConflictError();
+		}
+		throw new Error('Recipe not found.');
+	}
+
 	const statements = [
 		env.DB.prepare(
-			`UPDATE recipes
-			 SET title = ?, author = ?, markdown = ?, preview = ?, updated_at = ?
-			 WHERE id = ?`
-		).bind(title, author, markdown, preview, now, id),
-		env.DB.prepare(
-			`INSERT INTO recipe_edits (id, recipe_id, editor_name, edited_at)
-			 VALUES (?, ?, ?, ?)`
-		).bind(crypto.randomUUID(), id, editorName, now),
+			`INSERT INTO recipe_edits (id, recipe_id, editor_name, user_id, edited_at)
+			 VALUES (?, ?, ?, ?, ?)`
+		).bind(crypto.randomUUID(), id, editorName, input.userId?.trim() ?? '', now),
 		env.DB.prepare('DELETE FROM recipe_blocks WHERE recipe_id = ?').bind(id),
 		...blocks.map((block, index) =>
 			env.DB.prepare(
@@ -456,22 +610,15 @@ export async function updateRecipe(
 				) VALUES (?, ?, ?, ?, ?, ?)`
 			).bind(id, index, block.label, block.order, JSON.stringify(block.box), block.text)
 		),
-		...searchIndexStatements(
-			env,
-			id,
-			title,
-			blocks.map((block) => block.text).join('\n')
-		)
+		...searchIndexStatements(env, id, title, blocks.map((block) => block.text).join('\n'))
 	];
 	await env.DB.batch(statements);
 }
 
-export async function listJobs(
-	env: Env
-): Promise<UploadJobRecord[]> {
+export async function listJobs(env: Env): Promise<UploadJobRecord[]> {
 	const { results } = await env.DB.prepare(
 		`SELECT id, filename, content_type, object_key, status, error, recipe_id,
-			created_at, updated_at, claimed_at, completed_at
+			created_at, updated_at, claimed_at, completed_at, user_id, claim_token
 		 FROM upload_jobs
 		 ORDER BY created_at DESC
 		 LIMIT 200`
@@ -501,10 +648,7 @@ export async function getJobCounts(env: Env): Promise<JobCounts> {
 	return counts;
 }
 
-export async function createUploadJob(
-	env: Env,
-	file: File
-): Promise<string> {
+export async function createUploadJob(env: Env, file: File, userId = ''): Promise<string> {
 	const filename = sanitizeFilename(file.name || 'upload');
 	const contentType = getAllowedUploadContentType(filename);
 	if (!contentType) {
@@ -516,7 +660,14 @@ export async function createUploadJob(
 		throw new Error(`File is empty: ${filename}`);
 	}
 	if (file.size > MAX_UPLOAD_BYTES) {
-		throw new Error(`${filename} is larger than the 50 MB upload limit.`);
+		throw new Error(`${filename} is larger than the ${MAX_UPLOAD_MB} MB upload limit.`);
+	}
+
+	const headerBytes = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+	if (!validateFileMagicBytes(headerBytes, contentType)) {
+		throw new Error(
+			`${filename} is not a valid ${contentType} file. Check that the file's contents match its extension.`
+		);
 	}
 
 	const id = crypto.randomUUID();
@@ -543,9 +694,11 @@ export async function createUploadJob(
 	try {
 		await env.DB.prepare(
 			`INSERT INTO upload_jobs (
-				id, filename, content_type, object_key, status, created_at, updated_at
-			) VALUES (?, ?, ?, ?, 'queued', ?, ?)`
-		).bind(id, filename, contentType, objectKey, now, now).run();
+				id, filename, content_type, object_key, status, user_id, created_at, updated_at
+			) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)`
+		)
+			.bind(id, filename, contentType, objectKey, userId.trim(), now, now)
+			.run();
 	} catch (error) {
 		await env.BUCKET.delete(objectKey);
 		throw error;
@@ -554,9 +707,7 @@ export async function createUploadJob(
 	return id;
 }
 
-export async function claimNextJob(
-	env: Env
-): Promise<Pick<UploadJobRecord, 'id' | 'filename' | 'content_type' | 'object_key'> | null> {
+export async function claimNextJob(env: Env): Promise<ClaimedJob | null> {
 	const staleCutoff = new Date(Date.now() - STALE_CLAIM_MS).toISOString();
 
 	for (let attempt = 0; attempt < 5; attempt += 1) {
@@ -574,17 +725,18 @@ export async function claimNextJob(
 		if (!candidate) return null;
 
 		const now = new Date().toISOString();
+		const claimToken = crypto.randomUUID();
 		const result = await env.DB.prepare(
 			`UPDATE upload_jobs
-			 SET status = 'processing', claimed_at = ?, updated_at = ?
+			 SET status = 'processing', claimed_at = ?, updated_at = ?, claim_token = ?
 			 WHERE id = ?
 			   AND (status = 'queued' OR (status = 'processing' AND claimed_at < ?))`
 		)
-			.bind(now, now, candidate.id, staleCutoff)
+			.bind(now, now, claimToken, candidate.id, staleCutoff)
 			.run();
 
 		if ((result.meta.changes ?? 0) > 0) {
-			return candidate;
+			return { ...candidate, claim_token: claimToken };
 		}
 	}
 	return null;
@@ -598,7 +750,9 @@ export async function getJobObject(
 		`SELECT filename, content_type, object_key
 		 FROM upload_jobs
 		 WHERE id = ?`
-	).bind(jobId).first<{ filename: string; content_type: string; object_key: string }>();
+	)
+		.bind(jobId)
+		.first<{ filename: string; content_type: string; object_key: string }>();
 
 	if (!job) return null;
 	const object = await env.BUCKET.get(job.object_key);
@@ -611,15 +765,10 @@ export async function getJobObject(
 
 function truncate(value: string, maxLength: number): string {
 	const normalized = value.replace(/\s+/g, ' ').trim();
-	return normalized.length > maxLength
-		? `${normalized.slice(0, maxLength - 1)}…`
-		: normalized;
+	return normalized.length > maxLength ? `${normalized.slice(0, maxLength - 1)}…` : normalized;
 }
 
-function deriveTitle(
-	page: WorkerPagePayload,
-	filename: string
-): string {
+function deriveTitle(page: WorkerPagePayload, filename: string): string {
 	const explicit = page.title?.trim();
 	if (explicit) return truncate(explicit, 160);
 	const titleBlock = page.blocks.find((block) =>
@@ -649,53 +798,177 @@ function decodeBase64(encoded: string): Uint8Array {
 	return bytes;
 }
 
+interface PreparedWorkerPage {
+	recipeId: string;
+	pageNumber: number;
+	pageCount: number;
+	blocks: WorkerPagePayload['blocks'];
+	title: string;
+	preview: string;
+	markdown: string;
+	displayBytes: Uint8Array | null;
+}
+
+function prepareWorkerPages(
+	jobId: string,
+	filename: string,
+	pagesInput: unknown
+): PreparedWorkerPage[] {
+	if (!Array.isArray(pagesInput) || pagesInput.length === 0) {
+		throw new WorkerValidationError('OCR worker returned no pages.');
+	}
+	if (pagesInput.length > MAX_COMPLETE_PAGES) {
+		throw new WorkerValidationError(
+			`OCR worker returned too many pages (max ${MAX_COMPLETE_PAGES}).`
+		);
+	}
+	const pages = pagesInput as WorkerPagePayload[];
+	const prepared: PreparedWorkerPage[] = [];
+	const seenPageNumbers = new Set<number>();
+	for (const [index, page] of pages.entries()) {
+		if (!page || typeof page !== 'object') {
+			throw new WorkerValidationError(`Page ${index + 1} is invalid.`);
+		}
+		if (typeof page.markdown !== 'string') {
+			throw new WorkerValidationError(`Page ${index + 1} is missing markdown text.`);
+		}
+		if (!Array.isArray(page.blocks)) {
+			throw new WorkerValidationError(`Page ${index + 1} is missing text blocks.`);
+		}
+		if (page.blocks.length > MAX_PAGE_BLOCKS) {
+			throw new WorkerValidationError(
+				`Page ${index + 1} has too many blocks (max ${MAX_PAGE_BLOCKS}).`
+			);
+		}
+		if (page.title !== undefined && typeof page.title !== 'string') {
+			throw new WorkerValidationError(`Page ${index + 1} has an invalid title.`);
+		}
+		if (page.preview !== undefined && typeof page.preview !== 'string') {
+			throw new WorkerValidationError(`Page ${index + 1} has an invalid preview.`);
+		}
+		for (const block of page.blocks) {
+			if (!block || typeof block !== 'object') {
+				throw new WorkerValidationError(`Page ${index + 1} has an invalid block.`);
+			}
+			if (block.text !== undefined && typeof block.text !== 'string') {
+				throw new WorkerValidationError(`Page ${index + 1} has a block with invalid text.`);
+			}
+			if (block.label !== undefined && typeof block.label !== 'string') {
+				throw new WorkerValidationError(`Page ${index + 1} has a block with an invalid label.`);
+			}
+		}
+
+		let displayBytes: Uint8Array | null = null;
+		if (page.display_image_base64 !== undefined && page.display_image_base64 !== '') {
+			if (typeof page.display_image_base64 !== 'string') {
+				throw new WorkerValidationError(`Page ${index + 1} has an invalid display image.`);
+			}
+			const maxEncodedLength = Math.ceil((MAX_DISPLAY_IMAGE_BYTES * 4) / 3) + 4;
+			if (page.display_image_base64.length > maxEncodedLength) {
+				throw new WorkerValidationError(`Page ${index + 1} display image is too large.`);
+			}
+			try {
+				displayBytes = decodeBase64(page.display_image_base64);
+			} catch {
+				throw new WorkerValidationError(`Page ${index + 1} display image is not valid base64.`);
+			}
+			if (displayBytes.byteLength > MAX_DISPLAY_IMAGE_BYTES) {
+				throw new WorkerValidationError(`Page ${index + 1} display image is too large.`);
+			}
+			if (!validateFileMagicBytes(displayBytes, 'image/jpeg')) {
+				throw new WorkerValidationError(`Page ${index + 1} display image must be a JPEG.`);
+			}
+		}
+
+		const pageNumber =
+			typeof page.page_number === 'number' &&
+			Number.isInteger(page.page_number) &&
+			page.page_number > 0
+				? page.page_number
+				: index + 1;
+		if (seenPageNumbers.has(pageNumber)) {
+			throw new WorkerValidationError(`Duplicate page number: ${pageNumber}.`);
+		}
+		seenPageNumbers.add(pageNumber);
+		const pageCount =
+			typeof page.page_count === 'number' &&
+			Number.isInteger(page.page_count) &&
+			page.page_count > 0
+				? page.page_count
+				: pages.length;
+		const title = deriveTitle(page, filename);
+		const preview = derivePreview(page, title);
+		const recipeId = pages.length === 1 && pageNumber === 1 ? jobId : `${jobId}-p${pageNumber}`;
+		prepared.push({
+			recipeId,
+			pageNumber,
+			pageCount,
+			blocks: page.blocks,
+			title,
+			preview,
+			markdown: page.markdown,
+			displayBytes
+		});
+	}
+	return prepared;
+}
+
 export async function completeJob(
 	env: Env,
 	jobId: string,
-	pages: WorkerPagePayload[]
+	payload: WorkerPagePayload[] | WorkerCompletePayload
 ): Promise<string[]> {
+	const normalized: WorkerCompletePayload = Array.isArray(payload)
+		? { pages: payload }
+		: payload && typeof payload === 'object'
+			? payload
+			: {};
+	const claimToken = typeof normalized.claim_token === 'string' ? normalized.claim_token : '';
 	const job = await env.DB.prepare(
-		`SELECT id, filename, object_key, status, recipe_id
+		`SELECT id, filename, object_key, status, recipe_id, claim_token
 		 FROM upload_jobs
 		 WHERE id = ?`
-	).bind(jobId).first<{
-		id: string;
-		filename: string;
-		object_key: string;
-		status: string;
-		recipe_id: string | null;
-	}>();
+	)
+		.bind(jobId)
+		.first<{
+			id: string;
+			filename: string;
+			object_key: string;
+			status: string;
+			recipe_id: string | null;
+			claim_token: string;
+		}>();
 
-	if (!job) throw new Error(`Unknown upload job: ${jobId}`);
+	if (!job) throw new WorkerValidationError(`Unknown upload job: ${jobId}`);
 	if (job.status === 'done') {
 		const { results } = await env.DB.prepare(
 			`SELECT id FROM recipes WHERE original_key = ? ORDER BY source_page_number ASC, id ASC`
-		).bind(job.object_key).all<{ id: string }>();
+		)
+			.bind(job.object_key)
+			.all<{ id: string }>();
 		const existingIds = (results ?? []).map((row) => row.id);
 		if (existingIds.length > 0) return existingIds;
 		return job.recipe_id ? [job.recipe_id] : [];
 	}
-	if (!Array.isArray(pages) || pages.length === 0) {
-		throw new Error('OCR worker returned no pages.');
+	if (job.status !== 'processing') {
+		throw new WorkerValidationError(`Upload job is not processing (status: ${job.status}).`);
+	}
+	if (job.claim_token && claimToken && job.claim_token !== claimToken) {
+		throw new WorkerValidationError('Job claim token mismatch');
 	}
 
-	const recipeIds: string[] = [];
+	const preparedPages = prepareWorkerPages(jobId, job.filename, normalized.pages);
+	const recipeIds = preparedPages.map((prepared) => prepared.recipeId);
 	const statements: D1PreparedStatement[] = [];
 	const uploadedDisplayKeys: string[] = [];
 	const now = new Date().toISOString();
 
 	try {
-		for (const [index, page] of pages.entries()) {
-			const blocks = Array.isArray(page.blocks) ? page.blocks : [];
-			const title = deriveTitle(page, job.filename);
-			const preview = derivePreview(page, title);
-			const recipeId = crypto.randomUUID();
-			recipeIds.push(recipeId);
-
+		for (const prepared of preparedPages) {
 			let displayKey = '';
-			if (page.display_image_base64) {
-				displayKey = `display/${jobId}/${recipeId}.jpg`;
-				await env.BUCKET.put(displayKey, decodeBase64(page.display_image_base64), {
+			if (prepared.displayBytes) {
+				displayKey = `display/${jobId}/${prepared.recipeId}.jpg`;
+				await env.BUCKET.put(displayKey, prepared.displayBytes, {
 					httpMetadata: { contentType: 'image/jpeg' }
 				});
 				uploadedDisplayKeys.push(displayKey);
@@ -703,38 +976,46 @@ export async function completeJob(
 
 			statements.push(
 				env.DB.prepare(
-					`INSERT INTO recipes (
+					`INSERT OR IGNORE INTO recipes (
 						id, title, source_filename, original_key, display_key, markdown, preview,
 						source_page_number, source_page_count, created_at, updated_at
 					) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 				).bind(
-					recipeId,
-					title,
+					prepared.recipeId,
+					prepared.title,
 					job.filename,
 					job.object_key,
 					displayKey,
-					page.markdown ?? '',
-					preview,
-					page.page_number ?? index + 1,
-					page.page_count ?? pages.length,
+					prepared.markdown,
+					prepared.preview,
+					prepared.pageNumber,
+					prepared.pageCount,
 					now,
 					now
 				)
 			);
 
-			for (const [blockIndex, block] of blocks.entries()) {
+			for (const [blockIndex, block] of prepared.blocks.entries()) {
 				statements.push(
 					env.DB.prepare(
 						`INSERT INTO recipe_blocks (
 							recipe_id, block_index, label, block_order, bbox_json, text
-						) VALUES (?, ?, ?, ?, ?, ?)`
+						)
+						SELECT ?, ?, ?, ?, ?, ?
+						WHERE EXISTS (SELECT 1 FROM recipes WHERE id = ?)
+						  AND NOT EXISTS (
+							SELECT 1 FROM recipe_blocks WHERE recipe_id = ? AND block_index = ?
+						  )`
 					).bind(
-						recipeId,
+						prepared.recipeId,
 						blockIndex,
 						block.label ?? '',
 						block.order ?? null,
 						JSON.stringify(block.box ?? []),
-						block.text ?? ''
+						block.text ?? '',
+						prepared.recipeId,
+						prepared.recipeId,
+						blockIndex
 					)
 				);
 			}
@@ -742,9 +1023,9 @@ export async function completeJob(
 			statements.push(
 				...searchIndexStatements(
 					env,
-					recipeId,
-					title,
-					blocks.map((block) => block.text ?? '').join('\n')
+					prepared.recipeId,
+					prepared.title,
+					prepared.blocks.map((block) => block.text ?? '').join('\n')
 				)
 			);
 		}
@@ -753,37 +1034,65 @@ export async function completeJob(
 			env.DB.prepare(
 				`UPDATE upload_jobs
 				 SET status = 'done', error = NULL, recipe_id = ?,
-					updated_at = ?, completed_at = ?
-				 WHERE id = ?`
-			).bind(recipeIds[0], now, now, jobId)
+					updated_at = ?, completed_at = ?, claim_token = ''
+				 WHERE id = ? AND status = 'processing'
+				   AND (? = '' OR claim_token = '' OR claim_token = ?)`
+			).bind(recipeIds[0], now, now, jobId, claimToken, claimToken)
 		);
 
-		await env.DB.batch(statements);
+		const batchResults = await env.DB.batch(statements);
+		const transition = batchResults?.[batchResults.length - 1];
+		const transitioned = Number(transition?.meta?.changes ?? 0) > 0;
+		if (!transitioned) {
+			const current = await env.DB.prepare(
+				`SELECT status, recipe_id, claim_token FROM upload_jobs WHERE id = ?`
+			)
+				.bind(jobId)
+				.first<{ status: string; recipe_id: string | null; claim_token: string }>();
+			if (current?.status === 'done') {
+				const { results } = await env.DB.prepare(
+					`SELECT id FROM recipes WHERE original_key = ? ORDER BY source_page_number ASC, id ASC`
+				)
+					.bind(job.object_key)
+					.all<{ id: string }>();
+				const existingIds = (results ?? []).map((row) => row.id);
+				if (existingIds.length > 0) return existingIds;
+				return current.recipe_id ? [current.recipe_id] : [];
+			}
+			if (current?.status === 'processing') {
+				throw new WorkerValidationError('Job claim token mismatch');
+			}
+			throw new WorkerValidationError(
+				`Upload job is not processing (status: ${current?.status ?? 'unknown'}).`
+			);
+		}
 	} catch (error) {
-		await Promise.all(uploadedDisplayKeys.map((key) => env.BUCKET.delete(key)));
+		if (!(error instanceof WorkerValidationError)) {
+			await Promise.all(uploadedDisplayKeys.map((key) => env.BUCKET.delete(key)));
+		}
 		throw error;
 	}
 
 	return recipeIds;
 }
 
-export async function failJob(
-	env: Env,
-	jobId: string,
-	errorMessage: string
-): Promise<void> {
+export async function failJob(env: Env, jobId: string, errorMessage: string): Promise<void> {
 	const now = new Date().toISOString();
 	await env.DB.prepare(
 		`UPDATE upload_jobs
 		 SET status = 'failed', error = ?, updated_at = ?, completed_at = ?
 		 WHERE id = ? AND status != 'done'`
-	).bind(truncate(errorMessage || 'Unknown error', 4000), now, now, jobId).run();
+	)
+		.bind(truncate(errorMessage || 'Unknown error', 4000), now, now, jobId)
+		.run();
 }
 
 export async function deleteRecipe(env: Env, id: string): Promise<boolean> {
 	const existing = await env.DB.prepare(
 		`SELECT id, original_key, display_key FROM recipes WHERE id = ?`
-	).bind(id).first<{ id: string; original_key: string; display_key: string }>();
+	)
+		.bind(id)
+		.first<{ id: string; original_key: string; display_key: string }>();
 
 	if (!existing) return false;
 
@@ -824,11 +1133,22 @@ export async function deleteRecipe(env: Env, id: string): Promise<boolean> {
 export async function deleteRecipeComment(
 	env: Env,
 	recipeId: string,
-	commentId: string
+	commentId: string,
+	options?: OwnershipOptions
 ): Promise<boolean> {
-	const result = await env.DB.prepare(
-		`DELETE FROM recipe_comments WHERE id = ? AND recipe_id = ?`
-	).bind(commentId, recipeId).run();
+	if (options && !options.isAdmin) {
+		const userId = options.userId?.trim() ?? '';
+		if (!userId) return false;
+		const result = await env.DB.prepare(
+			`DELETE FROM recipe_comments WHERE id = ? AND recipe_id = ? AND user_id = ?`
+		)
+			.bind(commentId, recipeId, userId)
+			.run();
+		return (result.meta.changes ?? 0) > 0;
+	}
+	const result = await env.DB.prepare(`DELETE FROM recipe_comments WHERE id = ? AND recipe_id = ?`)
+		.bind(commentId, recipeId)
+		.run();
 	return (result.meta.changes ?? 0) > 0;
 }
 
@@ -836,20 +1156,43 @@ export async function retryJob(env: Env, jobId: string): Promise<boolean> {
 	const now = new Date().toISOString();
 	const result = await env.DB.prepare(
 		`UPDATE upload_jobs
-		 SET status = 'queued', error = NULL, claimed_at = NULL, completed_at = NULL, updated_at = ?
+		 SET status = 'queued', error = NULL, claimed_at = NULL, completed_at = NULL,
+			claim_token = '', updated_at = ?
 		 WHERE id = ? AND status IN ('failed', 'processing')`
-	).bind(now, jobId).run();
+	)
+		.bind(now, jobId)
+		.run();
 	return (result.meta.changes ?? 0) > 0;
 }
 
-export async function deleteJob(env: Env, jobId: string): Promise<boolean> {
-	const existing = await env.DB.prepare(
-		`SELECT id, object_key FROM upload_jobs WHERE id = ?`
-	).bind(jobId).first<{ id: string; object_key: string }>();
+export async function deleteJob(
+	env: Env,
+	jobId: string,
+	options?: OwnershipOptions
+): Promise<boolean> {
+	const existing = await env.DB.prepare(`SELECT id, object_key FROM upload_jobs WHERE id = ?`)
+		.bind(jobId)
+		.first<{ id: string; object_key: string }>();
 
 	if (!existing) return false;
 
-	await env.DB.prepare('DELETE FROM upload_jobs WHERE id = ?').bind(jobId).run();
+	if (options && !options.isAdmin) {
+		const userId = options.userId?.trim() ?? '';
+		if (!userId) return false;
+		const result = await env.DB.prepare(
+			`DELETE FROM upload_jobs WHERE id = ? AND status != 'processing' AND user_id = ?`
+		)
+			.bind(jobId, userId)
+			.run();
+		if ((result.meta.changes ?? 0) === 0) return false;
+	} else {
+		const result = await env.DB.prepare(
+			`DELETE FROM upload_jobs WHERE id = ? AND status != 'processing'`
+		)
+			.bind(jobId)
+			.run();
+		if ((result.meta.changes ?? 0) === 0) return false;
+	}
 
 	if (existing.object_key) {
 		const [referencingRecipe, otherJob] = await Promise.all([
@@ -935,7 +1278,9 @@ export async function renameAuthor(
 	const now = new Date().toISOString();
 	const result = await env.DB.prepare(
 		`UPDATE recipes SET author = ?, updated_at = ? WHERE author = ?`
-	).bind(toAuthor, now, fromAuthor).run();
+	)
+		.bind(toAuthor, now, fromAuthor)
+		.run();
 	return result.meta.changes ?? 0;
 }
 
@@ -945,22 +1290,26 @@ export async function exportPantryData(env: Env) {
 			`SELECT id, title, author, source_filename, original_key, display_key, markdown, preview,
 				source_page_number, source_page_count, created_at, updated_at
 			 FROM recipes
-			 ORDER BY created_at DESC, id ASC`
+			 ORDER BY created_at DESC, id ASC
+			 LIMIT 10000`
 		).all<Record<string, unknown>>(),
 		env.DB.prepare(
 			`SELECT recipe_id, block_index, label, block_order, bbox_json, text
 			 FROM recipe_blocks
-			 ORDER BY recipe_id ASC, block_index ASC`
+			 ORDER BY recipe_id ASC, block_index ASC
+			 LIMIT 100000`
 		).all<RecipeBlock & { recipe_id: string }>(),
 		env.DB.prepare(
-			`SELECT id, recipe_id, editor_name, edited_at
+			`SELECT id, recipe_id, editor_name, user_id, edited_at
 			 FROM recipe_edits
-			 ORDER BY edited_at DESC, id DESC`
+			 ORDER BY edited_at DESC, id DESC
+			 LIMIT 10000`
 		).all<RecipeEditSignature & { recipe_id: string }>(),
 		env.DB.prepare(
-			`SELECT id, recipe_id, author, body, created_at
+			`SELECT id, recipe_id, author, user_id, body, created_at
 			 FROM recipe_comments
-			 ORDER BY created_at ASC, id ASC`
+			 ORDER BY created_at ASC, id ASC
+			 LIMIT 10000`
 		).all<RecipeComment & { recipe_id: string }>()
 	]);
 

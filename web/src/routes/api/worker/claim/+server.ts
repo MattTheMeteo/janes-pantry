@@ -1,10 +1,10 @@
 import { claimNextJob, getEnv } from '#lib/server/db';
-import { jsonResponse, requireWorkerAuth } from '#lib/server/worker-auth';
+import { jsonResponse, requireWorkerAuthAsync } from '#lib/server/worker-auth';
 import type { RequestHandler } from './$types';
 
 export const POST: RequestHandler = async ({ request }) => {
 	const env = getEnv();
-	const authError = requireWorkerAuth(request, env);
+	const authError = await requireWorkerAuthAsync(request, env);
 	if (authError) return authError;
 
 	const job = await claimNextJob(env);

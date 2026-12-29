@@ -11,6 +11,7 @@ Usage:
 
 import argparse
 import json
+import os
 import sqlite3
 import tempfile
 import time
@@ -58,6 +59,11 @@ def build_ocr(device: str = "gpu:0") -> Any:
         # and leaving the original block empty.
         merge_layout_blocks=False,
     )
+    if get_generation_model(ocr) is None:
+        logger.warning(
+            "Could not locate PaddleOCR-VL generation model; truncation "
+            "monitoring is disabled for this pipeline"
+        )
     logger.info("PaddleOCR-VL pipeline ready (device=%s)", device)
     return ocr
 
@@ -140,7 +146,10 @@ def extract_page_ocr(
                 text=normalize_ocr_text(str(content).strip()),
                 label=str(block.get("block_label") or ""),
                 order=block.get("block_order"),
-                box=tuple(int(value) for value in bbox),
+                box=tuple(
+                    int(round(float(value)))  # noqa: RUF046 - keep explicit int coercion
+                    for value in bbox
+                ),
             )
         )
 
@@ -152,6 +161,38 @@ def extract_page_ocr(
         time.perf_counter() - started,
     )
     return blocks, markdown, res
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Write ``text`` to ``path`` via a sibling temp file and atomic replace."""
+    fd, temp_name = tempfile.mkstemp(
+        dir=path.parent, prefix=f".{path.name}.", suffix=".tmp"
+    )
+    temp_path = Path(temp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, path)
+    except BaseException:
+        temp_path.unlink(missing_ok=True)
+        raise
+
+
+def _atomic_save_result_json(res: Any, path: Path) -> None:
+    """Save PaddleX result JSON via a sibling temp file and atomic replace."""
+    fd, temp_name = tempfile.mkstemp(
+        dir=path.parent, prefix=f".{path.name}.", suffix=".json"
+    )
+    os.close(fd)
+    temp_path = Path(temp_name)
+    try:
+        res.save_to_json(str(temp_path))
+        os.replace(temp_path, path)
+    except BaseException:
+        temp_path.unlink(missing_ok=True)
+        raise
 
 
 def save_page_artifacts(
@@ -166,9 +207,15 @@ def save_page_artifacts(
     output_dir.mkdir(parents=True, exist_ok=True)
     prefix = page.output_prefix
     lines = [block.to_dict() for block in blocks]
+    input_path = (
+        str(page.source_path.resolve())
+        if isinstance(page.source_path, Path)
+        else str(page.source_path)
+    )
 
     json_path = output_dir / f"{prefix}_ocr.json"
-    json_path.write_text(
+    _atomic_write_text(
+        json_path,
         json.dumps(
             {
                 "image": str(page.source_path),
@@ -180,14 +227,13 @@ def save_page_artifacts(
             indent=2,
         )
         + "\n",
-        encoding="utf-8",
     )
-    res.save_to_json(str(output_dir / f"{prefix}_res.json"))
-    (output_dir / f"{prefix}.md").write_text(markdown, encoding="utf-8")
+    _atomic_save_result_json(res, output_dir / f"{prefix}_res.json")
+    _atomic_write_text(output_dir / f"{prefix}.md", markdown)
 
     save_ocr_result_to_conn(
         conn,
-        input_path=str(page.source_path),
+        input_path=input_path,
         page_number=page.page_number,
         page_count=page.page_count,
         output_prefix=prefix,
