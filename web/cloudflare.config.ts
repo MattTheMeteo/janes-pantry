@@ -3,6 +3,7 @@ import { bindings, defineConfig } from 'cf/config';
 export default defineConfig({
 	worker: {
 		name: 'janes-pantry',
+		domains: ['janes-pantry.com'],
 		compatibilityDate: '2026-12-24',
 		workersDev: false,
 		previewUrls: false,

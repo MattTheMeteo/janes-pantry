@@ -50,11 +50,12 @@ function buildCsp(env: SecurityEnv): string {
 	const clerkOrigin = resolveClerkOrigin(env);
 	return [
 		"default-src 'self'",
-		`script-src 'self' 'unsafe-inline' ${clerkOrigin} https://challenges.cloudflare.com`,
+		`script-src 'self' 'unsafe-inline' ${clerkOrigin} https://challenges.cloudflare.com https://*.protect.clerk.com`,
 		"style-src 'self' 'unsafe-inline'",
 		`img-src 'self' data: blob: https://img.clerk.com ${clerkOrigin}`,
-		`connect-src 'self' ${clerkOrigin} https://clerk-telemetry.com`,
-		`frame-src 'self' ${clerkOrigin} https://challenges.cloudflare.com`,
+		`connect-src 'self' ${clerkOrigin} https://challenges.cloudflare.com https://*.protect.clerk.com:* https://clerk-telemetry.com https://*.clerk-telemetry.com`,
+		`frame-src 'self' ${clerkOrigin} https://challenges.cloudflare.com https://*.protect.clerk.com`,
+		`child-src 'self' blob: ${clerkOrigin} https://challenges.cloudflare.com https://*.protect.clerk.com`,
 		"worker-src 'self' blob:",
 		"font-src 'self'",
 		"object-src 'none'",
