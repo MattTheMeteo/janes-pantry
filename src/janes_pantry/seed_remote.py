@@ -41,6 +41,27 @@ _CONTENT_TYPES = {
 
 _RETRY_ATTEMPTS = 3
 _RETRY_BASE_DELAY = 0.5
+VALID_BOXES = ("brown", "green")
+MAX_MEAL_TYPE_LENGTH = 80
+
+
+def normalize_box(value: str | None) -> str:
+    """Validate and normalize an optional recipe box ('brown', 'green', or '')."""
+    normalized = (value or "").strip().lower()
+    if normalized not in {"", *VALID_BOXES}:
+        allowed = ", ".join(VALID_BOXES)
+        raise ValueError(f"Invalid box {value!r}; expected one of: {allowed}.")
+    return normalized
+
+
+def normalize_meal_type(value: str | None) -> str:
+    """Validate and normalize an optional meal type."""
+    normalized = (value or "").strip()
+    if len(normalized) > MAX_MEAL_TYPE_LENGTH:
+        raise ValueError(
+            f"Meal type must be {MAX_MEAL_TYPE_LENGTH} characters or fewer."
+        )
+    return normalized
 
 
 def build_cloudflare_client(token: str, *, timeout: float = 120.0) -> httpx.Client:
@@ -48,6 +69,7 @@ def build_cloudflare_client(token: str, *, timeout: float = 120.0) -> httpx.Clie
         base_url="https://api.cloudflare.com/client/v4",
         headers={"Authorization": f"Bearer {token}"},
         timeout=timeout,
+        http2=True,
     )
 
 
@@ -256,10 +278,14 @@ def _page_statements(
     display_key: str,
     page: ProcessedPage,
     author: str = "Jane Moore",
+    meal_type: str = "",
+    box: str = "",
 ) -> list[dict[str, Any]]:
     now = _utc_timestamp()
     title = _title_from_blocks(page.blocks, Path(source_filename).stem)
     preview = _preview_from_blocks(page.blocks, title)
+    normalized_meal_type = normalize_meal_type(meal_type)
+    normalized_box = normalize_box(box)
 
     # Upsert via ON CONFLICT instead of DELETE + INSERT so family edits and
     # comments (which ON DELETE CASCADE from recipes) are preserved on re-seed.
@@ -267,13 +293,15 @@ def _page_statements(
         {
             "sql": (
                 "INSERT INTO recipes ("
-                "id, title, author, source_filename, original_key, display_key, "
-                "markdown, preview, source_page_number, source_page_count, "
+                "id, title, author, meal_type, box, source_filename, original_key, "
+                "display_key, markdown, preview, source_page_number, source_page_count, "
                 "created_at, updated_at"
-                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(id) DO UPDATE SET "
                 "title = excluded.title, "
                 "author = excluded.author, "
+                "meal_type = excluded.meal_type, "
+                "box = excluded.box, "
                 "source_filename = excluded.source_filename, "
                 "original_key = excluded.original_key, "
                 "display_key = excluded.display_key, "
@@ -287,6 +315,8 @@ def _page_statements(
                 recipe_id,
                 title,
                 author,
+                normalized_meal_type,
+                normalized_box,
                 source_filename,
                 original_key,
                 display_key,
@@ -452,11 +482,15 @@ def seed_file(
     bucket: str,
     max_new_tokens: int,
     author: str = "Jane Moore",
+    meal_type: str = "",
+    box: str = "",
     existing_ids: Mapping[str, int] | set[str] | None = None,
     edited_ids: set[str] | None = None,
     overwrite_existing: bool = False,
     force_overwrite_edited: bool = False,
 ) -> int:
+    normalized_meal_type = normalize_meal_type(meal_type)
+    normalized_box = normalize_box(box)
     data = image_path.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
     base_id = _base_id(data)
@@ -557,6 +591,8 @@ def seed_file(
                 display_key=display_key,
                 page=page,
                 author=author,
+                meal_type=normalized_meal_type,
+                box=normalized_box,
             ),
         )
         _record_seeded_ids(existing_ids, {recipe_id}, len(pages))
@@ -620,6 +656,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Recipe author to record for seeded recipes (default: Jane Moore)",
     )
     parser.add_argument(
+        "--meal-type",
+        default="",
+        help="Optional meal type for seeded recipes (e.g. Appetizers, Desserts)",
+    )
+    parser.add_argument(
+        "--box",
+        default="",
+        type=str.lower,
+        choices=("", *VALID_BOXES),
+        help="Optional recipe box for seeded recipes: brown or green",
+    )
+    parser.add_argument(
         "--skip-existing",
         action="store_true",
         help=(
@@ -670,6 +718,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     try:
+        meal_type = normalize_meal_type(args.meal_type)
+        box = normalize_box(args.box)
         max_new_tokens = validate_max_new_tokens(args.max_new_tokens)
         images = collect_images(args.paths)
     except (ValueError, FileNotFoundError) as exc:
@@ -750,6 +800,8 @@ def main(argv: list[str] | None = None) -> int:
                         bucket=args.bucket,
                         max_new_tokens=max_new_tokens,
                         author=author,
+                        meal_type=meal_type,
+                        box=box,
                         existing_ids=existing_ids,
                         edited_ids=edited_ids,
                         overwrite_existing=args.overwrite_existing,
@@ -758,6 +810,8 @@ def main(argv: list[str] | None = None) -> int:
                 except Exception as exc:  # noqa: BLE001 - keep seeding remaining files
                     failures += 1
                     logger.exception("Failed to seed %s: %s", image_path, exc)
+                finally:
+                    cloud_worker.release_vram()
         finally:
             if ocr is not None:
                 ocr.close()

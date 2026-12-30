@@ -3,6 +3,7 @@ import {
 	deleteRecipe,
 	getEnv,
 	getRecipe,
+	listMealTypes,
 	RecipeConflictError,
 	updateRecipe,
 	type RecipeEditBlock
@@ -16,17 +17,19 @@ export const load: PageServerLoad = async ({ params, locals }) => {
 		throw redirect(303, `/login?next=${encodeURIComponent(`/recipes/${params.id}/edit`)}`);
 	}
 	const env = getEnv();
-	const [recipe, updatedRow] = await Promise.all([
+	const [recipe, updatedRow, mealTypes] = await Promise.all([
 		getRecipe(env, params.id),
 		env.DB.prepare('SELECT updated_at FROM recipes WHERE id = ?')
 			.bind(params.id)
-			.first<{ updated_at: string }>()
+			.first<{ updated_at: string }>(),
+		listMealTypes(env)
 	]);
 	if (!recipe || !updatedRow) {
 		error(404, 'Recipe not found');
 	}
 	return {
 		recipe: { ...recipe, updated_at: updatedRow.updated_at },
+		mealTypes,
 		defaultUserName: locals.user.name
 	};
 };
@@ -57,6 +60,8 @@ export const actions: Actions = {
 		const formData = await request.formData();
 		const title = String(formData.get('title') ?? '');
 		const author = String(formData.get('author') ?? '');
+		const mealType = String(formData.get('mealType') ?? '');
+		const box = String(formData.get('recipeBox') ?? '');
 		const editorName = String(formData.get('editorName') ?? '');
 		const texts = formData.getAll('text').map((value) => String(value));
 		const labels = formData.getAll('label').map((value) => String(value));
@@ -73,6 +78,8 @@ export const actions: Actions = {
 				error: 'Family sign-in is required to edit recipes.',
 				title,
 				author,
+				mealType,
+				box,
 				editorName,
 				blocks: [] as RecipeEditBlock[]
 			});
@@ -87,6 +94,8 @@ export const actions: Actions = {
 				error: 'The edit form was inconsistent. Please try again.',
 				title,
 				author,
+				mealType,
+				box,
 				editorName,
 				blocks: [] as RecipeEditBlock[]
 			});
@@ -105,6 +114,8 @@ export const actions: Actions = {
 				error: 'Recipe title cannot be empty.',
 				title,
 				author,
+				mealType,
+				box,
 				editorName,
 				blocks
 			});
@@ -114,6 +125,8 @@ export const actions: Actions = {
 				error: `Recipe title must be ${MAX_TITLE_LENGTH} characters or fewer.`,
 				title,
 				author,
+				mealType,
+				box,
 				editorName,
 				blocks
 			});
@@ -124,6 +137,8 @@ export const actions: Actions = {
 			await updateRecipe(env, params.id, {
 				title,
 				author,
+				mealType,
+				box,
 				editorName,
 				blocks,
 				userId: locals.user.id,
@@ -136,6 +151,8 @@ export const actions: Actions = {
 						'Someone else saved changes to this recipe while you were editing. Reload to see the latest version before saving again.',
 					title,
 					author,
+					mealType,
+					box,
 					editorName,
 					blocks
 				});
@@ -144,6 +161,8 @@ export const actions: Actions = {
 				error: err instanceof Error ? err.message : 'Could not save recipe.',
 				title,
 				author,
+				mealType,
+				box,
 				editorName,
 				blocks
 			});

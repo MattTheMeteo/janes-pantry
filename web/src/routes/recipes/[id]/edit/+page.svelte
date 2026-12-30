@@ -5,6 +5,8 @@
 	import type { PageProps } from './$types';
 
 	const NAME_STORAGE_KEY = 'janes_pantry_family_name';
+	const LEGACY_OCR_MAX_EDGE = 3000;
+	const LEGACY_DISPLAY_MAX_EDGE = 1800;
 
 	interface EditableBlock {
 		id: number;
@@ -59,6 +61,8 @@
 
 	let title = $state(untrack(() => form?.title ?? data.recipe.title));
 	let author = $state(untrack(() => form?.author ?? data.recipe.author));
+	let mealType = $state(untrack(() => form?.mealType ?? data.recipe.meal_type));
+	let recipeBox = $state(untrack(() => form?.box ?? data.recipe.box));
 	let editorName = $state(untrack(() => form?.editorName ?? data.defaultUserName ?? ''));
 	let blocks = $state<EditableBlock[]>(untrack(() => initialBlocks()));
 	let saving = $state(false);
@@ -83,11 +87,15 @@
 		if (currentForm && 'blocks' in currentForm && currentForm.blocks) {
 			title = currentForm.title ?? data.recipe.title;
 			author = currentForm.author ?? data.recipe.author;
+			mealType = currentForm.mealType ?? data.recipe.meal_type;
+			recipeBox = currentForm.box ?? data.recipe.box;
 			editorName = currentForm.editorName ?? data.defaultUserName ?? '';
 			blocks = toEditableBlocksFromForm(currentForm.blocks);
 		} else if (recipeChanged) {
 			title = data.recipe.title;
 			author = data.recipe.author;
+			mealType = data.recipe.meal_type;
+			recipeBox = data.recipe.box;
 			editorName = data.defaultUserName ?? '';
 			blocks = toEditableBlocks(data.recipe);
 		}
@@ -116,17 +124,42 @@
 		recipe.has_original ? `/api/recipes/${recipe.id}/image` : '/sample-card.jpg'
 	);
 
+	let bboxCoordScale = $derived.by(() => {
+		if (!imgNaturalWidth || !imgNaturalHeight) return 1;
+		let maxRatio = 1;
+		for (const block of blocks) {
+			if (block.box.length < 4) continue;
+			const [, , x2, y2] = block.box;
+			maxRatio = Math.max(maxRatio, x2 / imgNaturalWidth, y2 / imgNaturalHeight);
+		}
+		if (maxRatio <= 1.02) return 1;
+		const longEdge = Math.max(imgNaturalWidth, imgNaturalHeight);
+		// Legacy PDF/HEIC uploads ran OCR at up to 3000px while display JPEGs were
+		// downscaled to 1800px; recover that ratio when boxes exceed the display image.
+		if (longEdge === LEGACY_DISPLAY_MAX_EDGE) {
+			return Math.max(LEGACY_OCR_MAX_EDGE / LEGACY_DISPLAY_MAX_EDGE, maxRatio);
+		}
+		return maxRatio;
+	});
+
 	let highlightStyle = $derived.by(() => {
 		if (!activeBox || activeBox.length < 4 || !imgNaturalWidth || !imgNaturalHeight) {
 			return null;
 		}
 		const [x1, y1, x2, y2] = activeBox;
 		if (x2 <= x1 || y2 <= y1) return null;
+		const coordWidth = imgNaturalWidth * bboxCoordScale;
+		const coordHeight = imgNaturalHeight * bboxCoordScale;
+		const left = Math.max(0, Math.min(100, (x1 / coordWidth) * 100));
+		const top = Math.max(0, Math.min(100, (y1 / coordHeight) * 100));
+		const right = Math.max(left, Math.min(100, (x2 / coordWidth) * 100));
+		const bottom = Math.max(top, Math.min(100, (y2 / coordHeight) * 100));
+		if (right <= left || bottom <= top) return null;
 		return {
-			left: `${(x1 / imgNaturalWidth) * 100}%`,
-			top: `${(y1 / imgNaturalHeight) * 100}%`,
-			width: `${((x2 - x1) / imgNaturalWidth) * 100}%`,
-			height: `${((y2 - y1) / imgNaturalHeight) * 100}%`
+			left: `${left}%`,
+			top: `${top}%`,
+			width: `${right - left}%`,
+			height: `${bottom - top}%`
 		};
 	});
 
@@ -252,6 +285,34 @@
 						maxlength="120"
 						placeholder="e.g. Jane Moore"
 					/>
+				</label>
+			</div>
+
+			<div class="category-fields">
+				<label class="meta-select-field">
+					<span>Recipe box</span>
+					<select name="recipeBox" bind:value={recipeBox}>
+						<option value="">Not assigned</option>
+						<option value="brown">Brown box</option>
+						<option value="green">Green box</option>
+					</select>
+				</label>
+				<label class="meta-select-field">
+					<span>Meal type</span>
+					<input
+						name="mealType"
+						bind:value={mealType}
+						list="meal-type-options"
+						maxlength="80"
+						placeholder="e.g. Appetizers, Desserts"
+					/>
+					{#if data.mealTypes.length > 0}
+						<datalist id="meal-type-options">
+							{#each data.mealTypes as option (option)}
+								<option value={option}></option>
+							{/each}
+						</datalist>
+					{/if}
 				</label>
 			</div>
 
@@ -435,6 +496,7 @@
 		width: fit-content;
 		max-width: 100%;
 		margin: 0 auto;
+		overflow: hidden;
 	}
 
 	.image-stage img {
@@ -470,6 +532,38 @@
 		display: grid;
 		grid-template-columns: minmax(0, 1.35fr) minmax(180px, 0.65fr);
 		gap: 14px;
+	}
+
+	.category-fields {
+		display: grid;
+		grid-template-columns: minmax(160px, 0.45fr) minmax(0, 1fr);
+		gap: 14px;
+	}
+
+	.meta-select-field {
+		display: grid;
+		gap: 6px;
+		min-width: 0;
+		font-size: 12px;
+		font-weight: 700;
+		color: var(--muted);
+	}
+
+	.meta-select-field select,
+	.meta-select-field input {
+		min-width: 0;
+		font-family: 'Karla', ui-sans-serif, system-ui, sans-serif;
+		font-size: 15px;
+		color: var(--ink);
+		background: #faf5ff;
+		border: 1px solid rgba(110, 72, 161, 0.28);
+		border-radius: 3px;
+		padding: 9px 10px;
+	}
+
+	.meta-select-field select:focus,
+	.meta-select-field input:focus {
+		border-color: var(--violet);
 	}
 
 	.title-field {
@@ -690,7 +784,8 @@
 	}
 
 	@media (max-width: 600px) {
-		.meta-fields {
+		.meta-fields,
+		.category-fields {
 			grid-template-columns: 1fr;
 		}
 	}

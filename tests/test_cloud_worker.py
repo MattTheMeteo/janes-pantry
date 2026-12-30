@@ -386,6 +386,47 @@ def test_process_job_encodes_display_jpeg_for_pdf_and_skips_for_jpeg(tmp_path: A
     assert jpg_pages[0].display_jpeg is None
 
 
+def test_process_job_scales_boxes_when_display_jpeg_is_downscaled(
+    tmp_path: Any,
+) -> None:
+    pdf_path = tmp_path / "large.pdf"
+    # Save a large PDF so rendered OCR image (3000px long edge) exceeds the
+    # 1800px display JPEG cap.
+    Image.new("RGB", (1800, 3000), (240, 220, 250)).save(
+        pdf_path, "PDF", resolution=72.0
+    )
+
+    class ScaledBoxOCR:
+        def predict(self, image: Any, max_new_tokens: int = 4096) -> list[Any]:
+            h, w = image.shape[:2]
+            return [
+                FakeResult(
+                    [
+                        {
+                            "block_content": "Artichoke Dip",
+                            "block_label": "text",
+                            "block_order": 0,
+                            "block_bbox": [0, 0, w, h],
+                        }
+                    ],
+                    "# Artichoke Dip",
+                )
+            ]
+
+    pages = cloud_worker.process_job(
+        "large.pdf",
+        pdf_path.read_bytes(),
+        ScaledBoxOCR(),
+        run_ocr.DEFAULT_MAX_NEW_TOKENS,
+    )
+    assert len(pages) == 1
+    assert pages[0].display_jpeg is not None
+    with Image.open(io.BytesIO(pages[0].display_jpeg)) as display_img:
+        disp_w, disp_h = display_img.size
+    assert max(disp_w, disp_h) == 1800
+    assert pages[0].blocks[0].box == (0, 0, disp_w, disp_h)
+
+
 @pytest.mark.parametrize(
     ("raw_name", "expected"),
     [

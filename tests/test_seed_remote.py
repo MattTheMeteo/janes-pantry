@@ -39,21 +39,25 @@ def test_page_statements_upsert_without_deleting_recipe() -> None:
         display_key="display/seed/abc/card_p2.jpg",
         page=page,
         author="Jane Moore's sister",
+        meal_type="Appetizers",
+        box="brown",
     )
 
     # Must upsert via ON CONFLICT rather than DELETE FROM recipes (which would
     # ON DELETE CASCADE family edits and comments).
     assert not any(stmt["sql"].startswith("DELETE FROM recipes ") for stmt in statements)
     assert "ON CONFLICT(id) DO UPDATE SET" in statements[0]["sql"]
-    assert statements[0]["params"][:6] == [
+    assert statements[0]["params"][:8] == [
         "seed-123",
         "Soup",
         "Jane Moore's sister",
+        "Appetizers",
+        "brown",
         "card.jpg",
         "originals/seed/abc/card.jpg",
         "display/seed/abc/card_p2.jpg",
     ]
-    assert statements[0]["params"][8:10] == [2, 3]
+    assert statements[0]["params"][10:12] == [2, 3]
     assert statements[1]["sql"].startswith("DELETE FROM recipe_blocks")
     assert statements[2]["sql"].startswith("INSERT INTO recipe_blocks")
     assert statements[2]["params"] == [
@@ -514,10 +518,95 @@ def test_page_statements_use_utc_z_timestamps() -> None:
         display_key="",
         page=_single_page(),
     )
-    created_at = statements[0]["params"][10]
-    updated_at = statements[0]["params"][11]
+    created_at = statements[0]["params"][12]
+    updated_at = statements[0]["params"][13]
 
     assert created_at == updated_at
     assert re.fullmatch(
         r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z", created_at
     )
+
+
+def test_normalize_box_and_meal_type() -> None:
+    assert seed_remote.normalize_box("") == ""
+    assert seed_remote.normalize_box(" Brown ") == "brown"
+    assert seed_remote.normalize_box("GREEN") == "green"
+    try:
+        seed_remote.normalize_box("blue")
+    except ValueError as exc:
+        assert "brown" in str(exc) and "green" in str(exc)
+    else:
+        raise AssertionError("Expected invalid box to raise ValueError")
+
+    assert seed_remote.normalize_meal_type("  Appetizers  ") == "Appetizers"
+    try:
+        seed_remote.normalize_meal_type("x" * (seed_remote.MAX_MEAL_TYPE_LENGTH + 1))
+    except ValueError as exc:
+        assert str(seed_remote.MAX_MEAL_TYPE_LENGTH) in str(exc)
+    else:
+        raise AssertionError("Expected overly long meal_type to raise ValueError")
+
+
+def test_main_releases_vram_between_files_and_passes_metadata(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    first = tmp_path / "01_dip.jpg"
+    second = tmp_path / "02_wings.jpg"
+    first.write_bytes(b"first-recipe")
+    second.write_bytes(b"second-recipe")
+
+    events: list[str] = []
+    seen_metadata: list[tuple[str, str]] = []
+
+    class DummyOCR:
+        def close(self) -> None:
+            events.append("close")
+
+    def fake_seed_file(
+        client: httpx.Client,
+        image_path: Path,
+        ocr: Any,
+        **kwargs: Any,
+    ) -> int:
+        events.append(f"seed:{image_path.name}")
+        seen_metadata.append((kwargs["meal_type"], kwargs["box"]))
+        if image_path == second:
+            raise RuntimeError("boom")
+        return 1
+
+    client = _client_with_handler(
+        lambda request: httpx.Response(200, json={"success": True, "result": []})
+    )
+    monkeypatch.setattr(seed_remote, "build_cloudflare_client", lambda *a, **k: client)
+    monkeypatch.setattr(run_ocr, "build_ocr", lambda **kwargs: DummyOCR())
+    monkeypatch.setattr(seed_remote, "seed_file", fake_seed_file)
+    monkeypatch.setattr(
+        cloud_worker, "release_vram", lambda: events.append("release_vram")
+    )
+
+    rc = seed_remote.main(
+        [
+            str(first),
+            str(second),
+            "--account-id",
+            "acct",
+            "--database-id",
+            "db",
+            "--token",
+            "token",
+            "--box",
+            "BROWN",
+            "--meal-type",
+            "Appetizers",
+        ]
+    )
+
+    assert rc == 1
+    assert seen_metadata == [("Appetizers", "brown"), ("Appetizers", "brown")]
+    assert events == [
+        "seed:01_dip.jpg",
+        "release_vram",
+        "seed:02_wings.jpg",
+        "release_vram",
+        "close",
+    ]

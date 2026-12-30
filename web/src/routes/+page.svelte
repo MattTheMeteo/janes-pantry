@@ -2,12 +2,23 @@
 	import { untrack } from 'svelte';
 	import { afterNavigate, goto } from '$app/navigation';
 	import RecipeDropzone from '#lib/components/RecipeDropzone.svelte';
+	import { formatRecipeBox, RECIPE_BOXES } from '#lib/recipes';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
 	let pendingJobs = $derived(
 		data.jobCounts ? data.jobCounts.queued + data.jobCounts.processing : 0
 	);
+	let hasActiveFilter = $derived(Boolean(data.query || data.author || data.box || data.mealType));
+	let boxChoices = $derived(data.boxes.length > 0 || data.box ? RECIPE_BOXES : []);
+	let sectionHeading = $derived.by(() => {
+		if (data.query) return 'Search results';
+		if (data.mealType && data.box) return `${data.mealType} · ${formatRecipeBox(data.box)}`;
+		if (data.mealType) return data.mealType;
+		if (data.box) return formatRecipeBox(data.box);
+		if (data.author) return `Recipes by ${data.author}`;
+		return 'Recipe box';
+	});
 	let searchValue = $state(untrack(() => data.query));
 	let searchFocused = false;
 	let debounceTimer: ReturnType<typeof setTimeout> | undefined;
@@ -26,10 +37,23 @@
 		}
 	});
 
-	function buildFilterUrl(q: string, author: string, page = 1): string {
+	function buildFilterUrl(overrides: {
+		q?: string;
+		author?: string;
+		box?: string;
+		mealType?: string;
+		page?: number;
+	}): string {
+		const q = (overrides.q ?? data.query).trim();
+		const author = (overrides.author ?? data.author).trim();
+		const box = (overrides.box ?? data.box).trim();
+		const mealType = (overrides.mealType ?? data.mealType).trim();
+		const page = overrides.page ?? 1;
 		const params = new URLSearchParams();
-		if (q.trim()) params.set('q', q.trim());
-		if (author.trim()) params.set('author', author.trim());
+		if (q) params.set('q', q);
+		if (author) params.set('author', author);
+		if (box) params.set('box', box);
+		if (mealType) params.set('meal_type', mealType);
 		if (page > 1) params.set('page', String(page));
 		const qs = params.toString();
 		return qs ? `/?${qs}` : '/';
@@ -42,7 +66,7 @@
 		debounceTimer = setTimeout(() => {
 			debounceTimer = undefined;
 			if (value.trim() === data.query) return;
-			void goto(buildFilterUrl(value, data.author), {
+			void goto(buildFilterUrl({ q: value, page: 1 }), {
 				replace: true,
 				reset: false
 			});
@@ -95,7 +119,7 @@
 	<title>Recipe box · Jane's Pantry</title>
 </svelte:head>
 
-{#if !data.query && !data.author}
+{#if !hasActiveFilter}
 	<section class={{ hero: true, 'hero-public': !data.user }}>
 		<div class="hero-copy">
 			<h1>Livingston Family Recipes</h1>
@@ -128,14 +152,14 @@
 <section class="recipe-section" aria-label="Recipes">
 	<div class="section-head">
 		<div>
-			<h2>
-				{data.query ? 'Search results' : data.author ? `Recipes by ${data.author}` : 'Recipe box'}
-			</h2>
+			<h2>{sectionHeading}</h2>
 			<p>
 				{#if data.query}
 					{data.totalCount}
 					{data.totalCount === 1 ? 'recipe matches' : 'recipes match'} “{data.query}”
 					{#if data.author}by {data.author}{/if}
+					{#if data.box}in {formatRecipeBox(data.box)}{/if}
+					{#if data.mealType}· {data.mealType}{/if}
 				{:else if data.totalCount}
 					{data.totalCount} saved recipe{data.totalCount === 1 ? '' : 's'}
 				{:else}
@@ -146,6 +170,12 @@
 		<form class="search" method="GET" action="/" onsubmit={onSearchSubmit}>
 			{#if data.author}
 				<input type="hidden" name="author" value={data.author} />
+			{/if}
+			{#if data.box}
+				<input type="hidden" name="box" value={data.box} />
+			{/if}
+			{#if data.mealType}
+				<input type="hidden" name="meal_type" value={data.mealType} />
 			{/if}
 			<span class="search-icon" aria-hidden="true">⌕</span>
 			<input
@@ -162,28 +192,86 @@
 		</form>
 	</div>
 
-	{#if data.authors.length > 1}
-		<nav class="author-filters" aria-label="Filter by recipe author">
-			<a
-				href={buildFilterUrl(data.query, '')}
-				class={{ 'author-chip': true, active: !data.author }}
-				aria-current={!data.author ? 'page' : undefined}
-			>
-				All cooks
-			</a>
-			{#each data.authors as author (author)}
-				<a
-					href={buildFilterUrl(data.query, author)}
-					class={{ 'author-chip': true, active: data.author === author }}
-					aria-current={data.author === author ? 'page' : undefined}
-				>
-					{author}
-				</a>
-			{/each}
-		</nav>
+	{#if
+		boxChoices.length > 0 ||
+		data.mealTypes.length > 0 ||
+		data.mealType ||
+		data.authors.length > 1 ||
+		data.author
+	}
+		<div class="filter-bar">
+			{#if boxChoices.length > 0}
+				<nav class="filter-group" aria-label="Filter by recipe box">
+					<a
+						href={buildFilterUrl({ box: '', page: 1 })}
+						class={{ 'filter-chip': true, active: !data.box }}
+						aria-current={!data.box ? 'page' : undefined}
+					>
+						All boxes
+					</a>
+					{#each boxChoices as box (box)}
+						<a
+							href={buildFilterUrl({ box, page: 1 })}
+							class={{ 'filter-chip': true, active: data.box === box }}
+							aria-current={data.box === box ? 'page' : undefined}
+						>
+							<span class={{ 'box-dot': true, [box]: true }} aria-hidden="true"></span>
+							{formatRecipeBox(box)}
+						</a>
+					{/each}
+				</nav>
+			{/if}
+
+			{#if data.mealTypes.length > 0 || data.mealType}
+				<nav class="filter-group" aria-label="Filter by meal type">
+					<a
+						href={buildFilterUrl({ mealType: '', page: 1 })}
+						class={{ 'filter-chip': true, active: !data.mealType }}
+						aria-current={!data.mealType ? 'page' : undefined}
+					>
+						All meal types
+					</a>
+					{#each data.mealTypes as mealType (mealType)}
+						<a
+							href={buildFilterUrl({ mealType, page: 1 })}
+							class={{
+								'filter-chip': true,
+								active: data.mealType.toLowerCase() === mealType.toLowerCase()
+							}}
+							aria-current={
+								data.mealType.toLowerCase() === mealType.toLowerCase() ? 'page' : undefined
+							}
+						>
+							{mealType}
+						</a>
+					{/each}
+				</nav>
+			{/if}
+
+			{#if data.authors.length > 1 || data.author}
+				<nav class="filter-group" aria-label="Filter by recipe author">
+					<a
+						href={buildFilterUrl({ author: '', page: 1 })}
+						class={{ 'filter-chip': true, active: !data.author }}
+						aria-current={!data.author ? 'page' : undefined}
+					>
+						All cooks
+					</a>
+					{#each data.authors as author (author)}
+						<a
+							href={buildFilterUrl({ author, page: 1 })}
+							class={{ 'filter-chip': true, active: data.author === author }}
+							aria-current={data.author === author ? 'page' : undefined}
+						>
+							{author}
+						</a>
+					{/each}
+				</nav>
+			{/if}
+		</div>
 	{/if}
 
-	{#if !data.query && !data.author && data.recipes.length === 0}
+	{#if !hasActiveFilter && data.recipes.length === 0}
 		<div class="empty-state">
 			<h2>Recipe box is empty</h2>
 			{#if data.user}
@@ -202,7 +290,7 @@
 				{#if data.query}
 					No recipes found for “{data.query}”
 				{:else}
-					No recipes found for {data.author}
+					No recipes match these filters
 				{/if}
 			</h2>
 			<p>Try an ingredient, a shorter recipe name, or clear your filters.</p>
@@ -220,6 +308,19 @@
 						/>
 					</div>
 					<div class="recipe-copy">
+						{#if recipe.box || recipe.meal_type}
+							<div class="card-tags">
+								{#if recipe.box}
+									<span class={{ 'meta-tag': true, [`box-${recipe.box}`]: true }}>
+										<span class={{ 'box-dot': true, [recipe.box]: true }} aria-hidden="true"></span>
+										{formatRecipeBox(recipe.box)}
+									</span>
+								{/if}
+								{#if recipe.meal_type}
+									<span class="meta-tag">{recipe.meal_type}</span>
+								{/if}
+							</div>
+						{/if}
 						<h3>{recipe.title}</h3>
 						{#if recipe.match_snippet}
 							<p class="snippet">
@@ -245,11 +346,7 @@
 	{#if data.totalPages > 1}
 		<nav class="pagination" aria-label="Recipe pages">
 			{#if data.page > 1}
-				<a
-					class="page-link"
-					href={buildFilterUrl(data.query, data.author, data.page - 1)}
-					rel="prev"
-				>
+				<a class="page-link" href={buildFilterUrl({ page: data.page - 1 })} rel="prev">
 					← Previous
 				</a>
 			{:else}
@@ -257,13 +354,7 @@
 			{/if}
 			<span class="page-status">Page {data.page} of {data.totalPages}</span>
 			{#if data.page < data.totalPages}
-				<a
-					class="page-link"
-					href={buildFilterUrl(data.query, data.author, data.page + 1)}
-					rel="next"
-				>
-					Next →
-				</a>
+				<a class="page-link" href={buildFilterUrl({ page: data.page + 1 })} rel="next">Next →</a>
 			{:else}
 				<span class="page-link disabled" aria-disabled="true">Next →</span>
 			{/if}
@@ -351,16 +442,22 @@
 		font-size: 13px;
 	}
 
-	.author-filters {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 8px;
+	.filter-bar {
+		display: grid;
+		gap: 10px;
 		margin-bottom: 20px;
 	}
 
-	.author-chip {
+	.filter-group {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 8px;
+	}
+
+	.filter-chip {
 		display: inline-flex;
 		align-items: center;
+		gap: 6px;
 		min-height: 34px;
 		padding: 4px 12px;
 		border-radius: 999px;
@@ -376,15 +473,70 @@
 			color 0.15s ease;
 	}
 
-	.author-chip:hover {
+	.filter-chip:hover {
 		background: var(--lilac-soft);
 		border-color: var(--violet);
 	}
 
-	.author-chip.active {
+	.filter-chip.active {
 		background: var(--plum);
 		border-color: var(--plum);
 		color: #fff9ff;
+	}
+
+	.box-dot {
+		width: 8px;
+		height: 8px;
+		border-radius: 999px;
+		flex: 0 0 auto;
+	}
+
+	.box-dot.brown {
+		background: #8a5634;
+	}
+
+	.box-dot.green {
+		background: #3f7d58;
+	}
+
+	.filter-chip.active .box-dot.brown {
+		background: #e5b38d;
+	}
+
+	.filter-chip.active .box-dot.green {
+		background: #9ce0b5;
+	}
+
+	.card-tags {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+	}
+
+	.meta-tag {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		padding: 2px 8px;
+		border-radius: 999px;
+		border: 1px solid var(--line);
+		background: var(--lilac-soft);
+		color: var(--ink-soft);
+		font-size: 11px;
+		font-weight: 700;
+		line-height: 1.4;
+	}
+
+	.meta-tag.box-brown {
+		background: #f8efe8;
+		border-color: rgba(138, 86, 52, 0.28);
+		color: #6b4125;
+	}
+
+	.meta-tag.box-green {
+		background: var(--green-soft);
+		border-color: rgba(63, 125, 88, 0.28);
+		color: #2d5a41;
 	}
 
 	.search {

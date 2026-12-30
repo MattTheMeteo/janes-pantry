@@ -21,11 +21,12 @@ import httpx
 from . import (
     ProcessedPage,
     configure_logging,
-    encode_display_jpeg,
+    encode_display_jpeg_with_size,
     logger,
     open_prepared_pages,
     positive_int,
     run_ocr,
+    scale_blocks_to_size,
 )
 
 DEFAULT_RETRY_ATTEMPTS = 3
@@ -104,6 +105,7 @@ def build_worker_client(
         base_url=base_url.rstrip("/"),
         headers=headers,
         timeout=timeout,
+        http2=True,
     )
 
 
@@ -360,13 +362,22 @@ def _process_source_file(
                 ocr,
                 max_new_tokens=max_new_tokens,
             )
+            encoded_display = encode_display_jpeg_with_size(page)
+            if encoded_display is not None:
+                display_jpeg, source_size, display_size = encoded_display
+                scaled_blocks = scale_blocks_to_size(
+                    blocks, source_size, display_size
+                )
+            else:
+                display_jpeg = None
+                scaled_blocks = tuple(blocks)
             pages.append(
                 ProcessedPage(
                     page_number=page.page_number,
                     page_count=page.page_count,
                     markdown=markdown,
-                    blocks=tuple(blocks),
-                    display_jpeg=encode_display_jpeg(page),
+                    blocks=scaled_blocks,
+                    display_jpeg=display_jpeg,
                 )
             )
     return pages

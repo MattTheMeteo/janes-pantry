@@ -2,6 +2,24 @@ const HIDDEN_BLOCK_LABELS = new Set(['header', 'footer', 'number', 'header_image
 
 const TITLE_BLOCK_LABELS = new Set(['doc_title', 'paragraph_title', 'title']);
 
+export const RECIPE_BOXES = ['brown', 'green'] as const;
+export type RecipeBox = (typeof RECIPE_BOXES)[number];
+
+export function normalizeRecipeBox(value: string | null | undefined): RecipeBox | '' {
+	const normalized = (value ?? '').trim().toLowerCase();
+	if (normalized === 'brown' || normalized === 'green') {
+		return normalized;
+	}
+	return '';
+}
+
+export function formatRecipeBox(value: string | null | undefined): string {
+	const normalized = normalizeRecipeBox(value);
+	if (normalized === 'brown') return 'Brown box';
+	if (normalized === 'green') return 'Green box';
+	return '';
+}
+
 export function isHiddenChromeBlock(label: string): boolean {
 	return HIDDEN_BLOCK_LABELS.has(label);
 }

@@ -17,9 +17,11 @@ from .utils import (
     IMAGE_SUFFIXES,
     collect_images,
     encode_display_jpeg,
+    encode_display_jpeg_with_size,
     normalize_ocr_text,
     open_prepared_pages,
     positive_int,
+    scale_blocks_to_size,
     unique_output_prefixes,
     validate_max_new_tokens,
 )
@@ -34,6 +36,7 @@ __all__ = [
     "collect_images",
     "configure_logging",
     "encode_display_jpeg",
+    "encode_display_jpeg_with_size",
     "logger",
     "make_log_path",
     "normalize_ocr_text",
@@ -42,6 +45,7 @@ __all__ = [
     "positive_int",
     "save_ocr_result",
     "save_ocr_result_to_conn",
+    "scale_blocks_to_size",
     "unique_output_prefixes",
     "validate_max_new_tokens",
 ]

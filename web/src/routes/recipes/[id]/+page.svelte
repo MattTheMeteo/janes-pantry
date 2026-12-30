@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import { enhance } from '$app/forms';
-	import { filterVisibleBlocks, formatDate } from '#lib/recipes';
+	import { filterVisibleBlocks, formatDate, formatRecipeBox } from '#lib/recipes';
 	import type { PageProps } from './$types';
 
 	const NAME_STORAGE_KEY = 'janes_pantry_family_name';
@@ -293,6 +293,24 @@
 					Last edited by <strong>{edits[0].editor_name}</strong> on {formatDate(edits[0].edited_at)}
 				{/if}
 			</p>
+			{#if recipe.box || recipe.meal_type}
+				<div class="recipe-tags">
+					{#if recipe.box}
+						<a
+							class={{ 'recipe-tag': true, [`box-${recipe.box}`]: true }}
+							href={`/?box=${encodeURIComponent(recipe.box)}`}
+						>
+							<span class={{ 'box-dot': true, [recipe.box]: true }} aria-hidden="true"></span>
+							{formatRecipeBox(recipe.box)}
+						</a>
+					{/if}
+					{#if recipe.meal_type}
+						<a class="recipe-tag" href={`/?meal_type=${encodeURIComponent(recipe.meal_type)}`}>
+							{recipe.meal_type}
+						</a>
+					{/if}
+				</div>
+			{/if}
 
 			{#if visibleBlocks.length === 0}
 				<p class="muted">No recipe text was saved for this card yet.</p>
@@ -687,6 +705,59 @@
 	.byline-dot {
 		margin: 0 4px;
 		color: var(--line-strong);
+	}
+
+	.recipe-tags {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 8px;
+		margin: -6px 0 16px;
+	}
+
+	.recipe-tag {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		padding: 3px 10px;
+		border-radius: 999px;
+		border: 1px solid var(--line-strong);
+		background: var(--lilac-soft);
+		color: var(--ink-soft);
+		font-size: 12px;
+		font-weight: 700;
+		text-decoration: none;
+		transition: border-color 0.15s ease;
+	}
+
+	.recipe-tag:hover {
+		border-color: var(--violet);
+	}
+
+	.recipe-tag.box-brown {
+		background: #f8efe8;
+		border-color: rgba(138, 86, 52, 0.3);
+		color: #6b4125;
+	}
+
+	.recipe-tag.box-green {
+		background: var(--green-soft);
+		border-color: rgba(63, 125, 88, 0.3);
+		color: #2d5a41;
+	}
+
+	.box-dot {
+		width: 8px;
+		height: 8px;
+		border-radius: 999px;
+		flex: 0 0 auto;
+	}
+
+	.box-dot.brown {
+		background: #8a5634;
+	}
+
+	.box-dot.green {
+		background: #3f7d58;
 	}
 
 	.cook-hint {

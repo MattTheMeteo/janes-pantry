@@ -3,7 +3,7 @@
 import argparse
 import io
 import re
-from collections.abc import Generator, Iterable, Iterator
+from collections.abc import Generator, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from functools import cache
 from pathlib import Path
@@ -12,7 +12,7 @@ import numpy as np
 from PIL import Image, ImageOps, ImageSequence
 
 from .logging import logger
-from .models import PreparedPage
+from .models import OcrBlock, PreparedPage
 
 IMAGE_SUFFIXES = {
     ".bmp",
@@ -87,14 +87,14 @@ def _image_to_bgr(image: Image.Image) -> np.ndarray:
     return np.ascontiguousarray(rgb[:, :, ::-1])
 
 
-def encode_display_jpeg(
+def encode_display_jpeg_with_size(
     page: PreparedPage,
     *,
     max_dimension: int = 1800,
     quality: int = 84,
     always: bool = False,
-) -> bytes | None:
-    """Encode a browser-friendly JPEG for HEIC/PDF/TIFF/BMP pages.
+) -> tuple[bytes, tuple[int, int], tuple[int, int]] | None:
+    """Encode a browser-friendly JPEG and return ``(bytes, source_size, display_size)``.
 
     Browsers such as Chrome and Firefox cannot display raw HEIC, PDF, TIFF, or
     BMP files in ``<img>`` elements, so we render a clean JPEG copy from the
@@ -111,11 +111,64 @@ def encode_display_jpeg(
 
     rgb = np.ascontiguousarray(page.image[:, :, ::-1])
     pil_image = Image.fromarray(rgb)
-    if max(pil_image.size) > max_dimension:
+    source_size = pil_image.size
+    if max(source_size) > max_dimension:
         pil_image.thumbnail((max_dimension, max_dimension), Image.Resampling.LANCZOS)
+    display_size = pil_image.size
     buffer = io.BytesIO()
     pil_image.save(buffer, format="JPEG", quality=quality, optimize=True)
-    return buffer.getvalue()
+    return buffer.getvalue(), source_size, display_size
+
+
+def encode_display_jpeg(
+    page: PreparedPage,
+    *,
+    max_dimension: int = 1800,
+    quality: int = 84,
+    always: bool = False,
+) -> bytes | None:
+    """Encode a browser-friendly JPEG for HEIC/PDF/TIFF/BMP pages."""
+    encoded = encode_display_jpeg_with_size(
+        page,
+        max_dimension=max_dimension,
+        quality=quality,
+        always=always,
+    )
+    return encoded[0] if encoded is not None else None
+
+
+def scale_blocks_to_size(
+    blocks: Sequence[OcrBlock],
+    source_size: tuple[int, int],
+    target_size: tuple[int, int],
+) -> tuple[OcrBlock, ...]:
+    """Scale 4-coordinate block boxes from ``source_size`` to ``target_size``."""
+    src_w, src_h = source_size
+    dst_w, dst_h = target_size
+    if (src_w, src_h) == (dst_w, dst_h) or src_w <= 0 or src_h <= 0:
+        return tuple(blocks)
+    scale_x = dst_w / src_w
+    scale_y = dst_h / src_h
+    scaled: list[OcrBlock] = []
+    for block in blocks:
+        if len(block.box) == 4:
+            x1, y1, x2, y2 = block.box
+            scaled.append(
+                OcrBlock(
+                    text=block.text,
+                    label=block.label,
+                    order=block.order,
+                    box=(
+                        int(round(x1 * scale_x)),  # noqa: RUF046 - explicit int coercion
+                        int(round(y1 * scale_y)),  # noqa: RUF046 - explicit int coercion
+                        int(round(x2 * scale_x)),  # noqa: RUF046 - explicit int coercion
+                        int(round(y2 * scale_y)),  # noqa: RUF046 - explicit int coercion
+                    ),
+                )
+            )
+        else:
+            scaled.append(block)
+    return tuple(scaled)
 
 
 @contextmanager

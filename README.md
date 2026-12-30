@@ -54,8 +54,12 @@ recipes/blocks into the production D1 database. Prefer environment variables inj
 1Password items:
 
 ```bash
-op run --env-file=.env.worker.op -- uv run janes-pantry-seed /path/to/photos
+op run --env-file=.env.worker.op -- uv run janes-pantry-seed /path/to/photos \
+  --box brown --meal-type Appetizers
 ```
+
+Optional `--box` (`brown` or `green`) and `--meal-type` (any category name, such as
+`Appetizers` or `Desserts`) flags tag every seeded recipe in the batch.
 
 Seeding is safe by default: files whose deterministic `seed-*` recipe IDs already exist
 in D1 are skipped. To refresh existing recipes, pass `--overwrite-existing`; it updates

@@ -1,4 +1,5 @@
 import { env as cloudflareEnv } from 'cloudflare:workers';
+import { normalizeRecipeBox, type RecipeBox } from '#lib/recipes';
 
 const ALLOWED_UPLOAD_MIME_TYPES: Record<string, string> = {
 	'.bmp': 'image/bmp',
@@ -22,6 +23,7 @@ const MAX_RECIPE_LIMIT = 200;
 const MAX_COMMENTS_PER_RECIPE = 200;
 const MAX_EDIT_TITLE_LENGTH = 160;
 const MAX_EDIT_AUTHOR_LENGTH = 120;
+const MAX_EDIT_MEAL_TYPE_LENGTH = 80;
 const MAX_EDITOR_NAME_LENGTH = 80;
 const MAX_EDIT_BLOCKS = 500;
 const MAX_BLOCK_TEXT_LENGTH = 20_000;
@@ -53,10 +55,18 @@ export interface ListRecipesOptions {
 	offset?: number;
 }
 
+export interface RecipeFilters {
+	author?: string;
+	box?: string;
+	mealType?: string;
+}
+
 export interface RecipeSummary {
 	id: string;
 	title: string;
 	author: string;
+	meal_type: string;
+	box: RecipeBox | '';
 	source_filename: string;
 	preview: string;
 	created_at: string;
@@ -97,6 +107,8 @@ export interface RecipeEditBlock {
 export interface RecipeEditInput {
 	title: string;
 	author: string;
+	mealType?: string;
+	box?: string;
 	editorName: string;
 	blocks: RecipeEditBlock[];
 	userId?: string;
@@ -238,12 +250,64 @@ export async function listAuthors(env: Env): Promise<string[]> {
 	return (results ?? []).map((row) => row.author);
 }
 
+export async function listMealTypes(env: Env): Promise<string[]> {
+	const { results } = await env.DB.prepare(
+		`SELECT DISTINCT meal_type FROM recipes WHERE TRIM(meal_type) != '' ORDER BY meal_type COLLATE NOCASE ASC`
+	).all<{ meal_type: string }>();
+	return (results ?? []).map((row) => row.meal_type);
+}
+
+export async function listBoxes(env: Env): Promise<RecipeBox[]> {
+	const { results } = await env.DB.prepare(
+		`SELECT DISTINCT box FROM recipes WHERE box IN ('brown', 'green') ORDER BY box ASC`
+	).all<{ box: string }>();
+	return (results ?? [])
+		.map((row) => normalizeRecipeBox(row.box))
+		.filter((box): box is RecipeBox => box !== '');
+}
+
+function normalizeRecipeFilters(filters?: string | RecipeFilters): {
+	author: string;
+	box: RecipeBox | '';
+	mealType: string;
+} {
+	if (typeof filters === 'string') {
+		return { author: filters.trim(), box: '', mealType: '' };
+	}
+	return {
+		author: filters?.author?.trim() ?? '',
+		box: normalizeRecipeBox(filters?.box),
+		mealType: filters?.mealType?.trim() ?? ''
+	};
+}
+
+function buildFilterClause(
+	filters: { author: string; box: RecipeBox | ''; mealType: string },
+	tablePrefix = ''
+): { conditions: string[]; params: unknown[] } {
+	const conditions: string[] = [];
+	const params: unknown[] = [];
+	if (filters.author) {
+		conditions.push(`${tablePrefix}author = ?`);
+		params.push(filters.author);
+	}
+	if (filters.box) {
+		conditions.push(`${tablePrefix}box = ?`);
+		params.push(filters.box);
+	}
+	if (filters.mealType) {
+		conditions.push(`LOWER(${tablePrefix}meal_type) = LOWER(?)`);
+		params.push(filters.mealType);
+	}
+	return { conditions, params };
+}
+
 export async function listRecipes(
 	env: Env,
-	author?: string,
+	filters?: string | RecipeFilters,
 	options: ListRecipesOptions = {}
 ): Promise<RecipeSummary[]> {
-	const trimmedAuthor = author?.trim();
+	const normalized = normalizeRecipeFilters(filters);
 	const rawLimit = options.limit;
 	const requestedLimit =
 		typeof rawLimit === 'number' && Number.isFinite(rawLimit)
@@ -255,42 +319,36 @@ export async function listRecipes(
 		typeof rawOffset === 'number' && Number.isFinite(rawOffset) ? Math.floor(rawOffset) : 0;
 	const offset = Math.max(requestedOffset, 0);
 
-	const stmt = trimmedAuthor
-		? env.DB.prepare(
-				`SELECT id, title, author, source_filename, preview, created_at,
-					CASE WHEN display_key != '' OR original_key != '' THEN 1 ELSE 0 END AS has_original
-				 FROM recipes
-				 WHERE author = ?
-				 ORDER BY created_at DESC
-				 LIMIT ? OFFSET ?`
-			).bind(trimmedAuthor, limit, offset)
-		: env.DB.prepare(
-				`SELECT id, title, author, source_filename, preview, created_at,
-					CASE WHEN display_key != '' OR original_key != '' THEN 1 ELSE 0 END AS has_original
-				 FROM recipes
-				 ORDER BY created_at DESC
-				 LIMIT ? OFFSET ?`
-			).bind(limit, offset);
+	const { conditions, params } = buildFilterClause(normalized);
+	const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+	const stmt = env.DB.prepare(
+		`SELECT id, title, author, meal_type, box, source_filename, preview, created_at,
+			CASE WHEN display_key != '' OR original_key != '' THEN 1 ELSE 0 END AS has_original
+		 FROM recipes
+		 ${whereClause}
+		 ORDER BY created_at DESC
+		 LIMIT ? OFFSET ?`
+	).bind(...params, limit, offset);
 
 	const { results } = await stmt.all<
-		Omit<RecipeSummary, 'has_original'> & { has_original: unknown }
+		Omit<RecipeSummary, 'has_original' | 'box'> & { box: string; has_original: unknown }
 	>();
 
 	return (results ?? []).map((row) => ({
 		...row,
+		box: normalizeRecipeBox(row.box),
 		has_original: normalizeBoolean(row.has_original)
 	}));
 }
 
-export async function countRecipes(env: Env, author?: string): Promise<number> {
-	const trimmedAuthor = author?.trim();
-	const row = trimmedAuthor
-		? await env.DB.prepare('SELECT COUNT(*) AS count FROM recipes WHERE author = ?')
-				.bind(trimmedAuthor)
-				.first<{ count: number }>()
-		: await env.DB.prepare('SELECT COUNT(*) AS count FROM recipes').first<{
-				count: number;
-			}>();
+export async function countRecipes(env: Env, filters?: string | RecipeFilters): Promise<number> {
+	const normalized = normalizeRecipeFilters(filters);
+	const { conditions, params } = buildFilterClause(normalized);
+	const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+	const stmt = env.DB.prepare(`SELECT COUNT(*) AS count FROM recipes ${whereClause}`);
+	const row = await (params.length > 0 ? stmt.bind(...params) : stmt).first<{
+		count: number;
+	}>();
 	return Number(row?.count ?? 0);
 }
 
@@ -303,39 +361,30 @@ function buildFtsQuery(query: string): string | null {
 export async function searchRecipes(
 	env: Env,
 	query: string,
-	author?: string
+	filters?: string | RecipeFilters
 ): Promise<RecipeSummary[]> {
 	const ftsQuery = buildFtsQuery(query);
 	if (!ftsQuery) return [];
 
-	const trimmedAuthor = author?.trim();
-	const stmt = trimmedAuthor
-		? env.DB.prepare(
-				`SELECT r.id, r.title, r.author, r.source_filename, r.preview, r.created_at,
-					CASE WHEN r.display_key != '' OR r.original_key != '' THEN 1 ELSE 0 END AS has_original,
-					snippet(recipes_fts, 2, '«', '»', '…', 16) AS match_snippet,
-					bm25(recipes_fts, 0.0, 8.0, 1.0) AS rank
-				 FROM recipes_fts
-				 JOIN recipes r ON r.id = recipes_fts.recipe_id
-				 WHERE recipes_fts MATCH ? AND r.author = ?
-				 ORDER BY rank
-				 LIMIT 100`
-			).bind(ftsQuery, trimmedAuthor)
-		: env.DB.prepare(
-				`SELECT r.id, r.title, r.author, r.source_filename, r.preview, r.created_at,
-					CASE WHEN r.display_key != '' OR r.original_key != '' THEN 1 ELSE 0 END AS has_original,
-					snippet(recipes_fts, 2, '«', '»', '…', 16) AS match_snippet,
-					bm25(recipes_fts, 0.0, 8.0, 1.0) AS rank
-				 FROM recipes_fts
-				 JOIN recipes r ON r.id = recipes_fts.recipe_id
-				 WHERE recipes_fts MATCH ?
-				 ORDER BY rank
-				 LIMIT 100`
-			).bind(ftsQuery);
+	const normalized = normalizeRecipeFilters(filters);
+	const { conditions, params } = buildFilterClause(normalized, 'r.');
+	const extraWhere = conditions.length > 0 ? ` AND ${conditions.join(' AND ')}` : '';
+	const stmt = env.DB.prepare(
+		`SELECT r.id, r.title, r.author, r.meal_type, r.box, r.source_filename, r.preview, r.created_at,
+			CASE WHEN r.display_key != '' OR r.original_key != '' THEN 1 ELSE 0 END AS has_original,
+			snippet(recipes_fts, 2, '«', '»', '…', 16) AS match_snippet,
+			bm25(recipes_fts, 0.0, 8.0, 1.0) AS rank
+		 FROM recipes_fts
+		 JOIN recipes r ON r.id = recipes_fts.recipe_id
+		 WHERE recipes_fts MATCH ?${extraWhere}
+		 ORDER BY rank
+		 LIMIT 100`
+	).bind(ftsQuery, ...params);
 
 	try {
 		const { results } = await stmt.all<
-			Omit<RecipeSummary, 'has_original'> & {
+			Omit<RecipeSummary, 'has_original' | 'box'> & {
+				box: string;
 				has_original: unknown;
 				match_snippet: string | null;
 				rank: number;
@@ -346,6 +395,8 @@ export async function searchRecipes(
 			id: row.id,
 			title: row.title,
 			author: row.author,
+			meal_type: row.meal_type,
+			box: normalizeRecipeBox(row.box),
 			source_filename: row.source_filename,
 			preview: row.preview,
 			created_at: row.created_at,
@@ -360,14 +411,19 @@ export async function searchRecipes(
 
 export async function getRecipe(env: Env, id: string): Promise<RecipeDetail | null> {
 	const recipe = await env.DB.prepare(
-		`SELECT id, title, author, source_filename, preview, created_at,
+		`SELECT id, title, author, meal_type, box, source_filename, preview, created_at,
 			original_key, display_key, markdown, source_page_number, source_page_count,
 			CASE WHEN display_key != '' OR original_key != '' THEN 1 ELSE 0 END AS has_original
 		 FROM recipes
 		 WHERE id = ?`
 	)
 		.bind(id)
-		.first<Omit<RecipeDetail, 'has_original' | 'blocks'> & { has_original: unknown }>();
+		.first<
+			Omit<RecipeDetail, 'has_original' | 'blocks' | 'box'> & {
+				box: string;
+				has_original: unknown;
+			}
+		>();
 
 	if (!recipe) return null;
 
@@ -382,6 +438,7 @@ export async function getRecipe(env: Env, id: string): Promise<RecipeDetail | nu
 
 	return {
 		...recipe,
+		box: normalizeRecipeBox(recipe.box),
 		has_original: normalizeBoolean(recipe.has_original),
 		blocks: results ?? []
 	};
@@ -524,6 +581,15 @@ export async function updateRecipe(env: Env, id: string, input: RecipeEditInput)
 	if (author.length > MAX_EDIT_AUTHOR_LENGTH) {
 		throw new Error(`Recipe author must be ${MAX_EDIT_AUTHOR_LENGTH} characters or fewer.`);
 	}
+	const mealType = (input.mealType ?? '').trim();
+	if (mealType.length > MAX_EDIT_MEAL_TYPE_LENGTH) {
+		throw new Error(`Meal type must be ${MAX_EDIT_MEAL_TYPE_LENGTH} characters or fewer.`);
+	}
+	const rawBox = (input.box ?? '').trim().toLowerCase();
+	if (rawBox !== '' && rawBox !== 'brown' && rawBox !== 'green') {
+		throw new Error('Recipe box must be brown, green, or left blank.');
+	}
+	const box: RecipeBox | '' = rawBox;
 	const editorName = input.editorName.trim();
 	if (!editorName) {
 		throw new Error('Please sign this edit with your name.');
@@ -578,17 +644,17 @@ export async function updateRecipe(env: Env, id: string, input: RecipeEditInput)
 	const updateResult = hasExpectedUpdatedAt
 		? await env.DB.prepare(
 				`UPDATE recipes
-				 SET title = ?, author = ?, markdown = ?, preview = ?, updated_at = ?
+				 SET title = ?, author = ?, meal_type = ?, box = ?, markdown = ?, preview = ?, updated_at = ?
 				 WHERE id = ? AND updated_at = ?`
 			)
-				.bind(title, author, markdown, preview, now, id, input.expectedUpdatedAt)
+				.bind(title, author, mealType, box, markdown, preview, now, id, input.expectedUpdatedAt)
 				.run()
 		: await env.DB.prepare(
 				`UPDATE recipes
-				 SET title = ?, author = ?, markdown = ?, preview = ?, updated_at = ?
+				 SET title = ?, author = ?, meal_type = ?, box = ?, markdown = ?, preview = ?, updated_at = ?
 				 WHERE id = ?`
 			)
-				.bind(title, author, markdown, preview, now, id)
+				.bind(title, author, mealType, box, markdown, preview, now, id)
 				.run();
 	if ((updateResult.meta.changes ?? 0) === 0) {
 		if (hasExpectedUpdatedAt) {
@@ -1287,7 +1353,7 @@ export async function renameAuthor(
 export async function exportPantryData(env: Env) {
 	const [recipesRes, blocksRes, editsRes, commentsRes] = await Promise.all([
 		env.DB.prepare(
-			`SELECT id, title, author, source_filename, original_key, display_key, markdown, preview,
+			`SELECT id, title, author, meal_type, box, source_filename, original_key, display_key, markdown, preview,
 				source_page_number, source_page_count, created_at, updated_at
 			 FROM recipes
 			 ORDER BY created_at DESC, id ASC
