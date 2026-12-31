@@ -10,9 +10,11 @@ Usage:
 """
 
 import argparse
+import gc
 import json
 import os
 import sqlite3
+import sys
 import tempfile
 import time
 from contextlib import ExitStack
@@ -23,8 +25,10 @@ from . import (
     SQLITE_FILENAME,
     OcrBlock,
     PreparedPage,
+    ProcessedPage,
     collect_images,
     configure_logging,
+    encode_display_jpeg_with_size,
     logger,
     make_log_path,
     normalize_ocr_text,
@@ -32,6 +36,7 @@ from . import (
     open_prepared_pages,
     positive_int,
     save_ocr_result_to_conn,
+    scale_blocks_to_size,
     unique_output_prefixes,
     validate_max_new_tokens,
 )
@@ -75,7 +80,7 @@ def _page_label(page: PreparedPage) -> str:
 
 
 def _extract_markdown(res: Any) -> str:
-    """Return normalized Markdown from a PaddleOCR-VL result without extra I/O."""
+    """Return normalized Markdown from a PaddleOCR-VL result."""
     attr = getattr(res, "markdown", None)
     if isinstance(attr, str):
         return normalize_ocr_text(attr)
@@ -83,14 +88,6 @@ def _extract_markdown(res: Any) -> str:
         text = attr.get("markdown_texts")
         if isinstance(text, str):
             return normalize_ocr_text(text)
-
-    save_fn = getattr(res, "save_to_markdown", None)
-    if callable(save_fn):
-        with tempfile.TemporaryDirectory(prefix="janes-pantry-md-") as temp_dir:
-            md_path = Path(temp_dir) / "page.md"
-            save_fn(str(md_path))
-            if md_path.exists():
-                return normalize_ocr_text(md_path.read_text(encoding="utf-8"))
     return ""
 
 
@@ -161,6 +158,63 @@ def extract_page_ocr(
         time.perf_counter() - started,
     )
     return blocks, markdown, res
+
+
+def process_source_file(
+    source_path: Path, ocr: Any, max_new_tokens: int
+) -> list[ProcessedPage]:
+    """OCR every page of ``source_path`` into web-ready ``ProcessedPage``s."""
+    pages: list[ProcessedPage] = []
+    with open_prepared_pages(source_path, source_path.stem) as prepared_pages:
+        for page in prepared_pages:
+            blocks, markdown, _ = extract_page_ocr(
+                page,
+                ocr,
+                max_new_tokens=max_new_tokens,
+            )
+            encoded_display = encode_display_jpeg_with_size(page)
+            if encoded_display is not None:
+                display_jpeg, source_size, display_size = encoded_display
+                scaled_blocks = scale_blocks_to_size(
+                    blocks, source_size, display_size
+                )
+            else:
+                display_jpeg = None
+                scaled_blocks = tuple(blocks)
+            pages.append(
+                ProcessedPage(
+                    page_number=page.page_number,
+                    page_count=page.page_count,
+                    markdown=markdown,
+                    blocks=scaled_blocks,
+                    display_jpeg=display_jpeg,
+                )
+            )
+    return pages
+
+
+def release_vram() -> None:
+    """Collect Python garbage and clear Paddle's CUDA cache when in use."""
+    gc.collect()
+    paddle_module = sys.modules.get("paddle")
+    if paddle_module is None:
+        return
+    try:
+        cuda = getattr(
+            getattr(paddle_module, "device", None),
+            "cuda",
+            None,
+        )
+        if cuda is None:
+            return
+        device_count = getattr(cuda, "device_count", None)
+        if callable(device_count) and device_count() <= 0:
+            return
+        empty_cache = getattr(cuda, "empty_cache", None)
+        if callable(empty_cache):
+            empty_cache()
+    except Exception:  # noqa: BLE001 - best-effort cleanup should never crash caller
+        logger.debug("Could not clear CUDA VRAM cache", exc_info=True)
 
 
 def _atomic_write_text(path: Path, text: str) -> None:

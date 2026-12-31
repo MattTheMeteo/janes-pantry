@@ -1,7 +1,10 @@
 """Fast unit tests for OCR normalization, PDF/HEIC loading, truncation, and CLI."""
 
+import io
 import json
 import sqlite3
+import sys
+import types
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -28,10 +31,6 @@ class FakeResult:
     def save_to_json(self, path: str) -> None:
         self.saved["json"] = path
         Path(path).write_text('{"fake": true}\n', encoding="utf-8")
-
-    def save_to_markdown(self, path: str) -> None:
-        self.saved["markdown"] = path
-        Path(path).write_text(self.markdown, encoding="utf-8")
 
 
 class FakeOCR:
@@ -459,3 +458,85 @@ def test_main_processes_multipage_pdf_and_continues_after_failure(
             "SELECT page_number, page_count, text FROM ocr_pages ORDER BY page_number"
         ).fetchall()
     assert rows == [(1, 2, "text 1"), (2, 2, "text 2")]
+
+
+def test_process_source_file_encodes_display_jpeg_for_pdf_and_skips_for_jpeg(
+    tmp_path: Path,
+) -> None:
+    pdf_path = tmp_path / "card.pdf"
+    Image.new("RGB", (120, 80), (240, 220, 250)).save(pdf_path, "PDF")
+
+    pages = run_ocr.process_source_file(
+        pdf_path, FakePipeline(), run_ocr.DEFAULT_MAX_NEW_TOKENS
+    )
+    assert len(pages) == 1
+    assert pages[0].display_jpeg is not None
+    assert pages[0].display_jpeg.startswith(b"\xff\xd8")
+
+    jpg_path = tmp_path / "card.jpg"
+    Image.new("RGB", (40, 30), (200, 100, 50)).save(jpg_path, "JPEG")
+    jpg_pages = run_ocr.process_source_file(
+        jpg_path, FakePipeline(), run_ocr.DEFAULT_MAX_NEW_TOKENS
+    )
+    assert len(jpg_pages) == 1
+    assert jpg_pages[0].display_jpeg is None
+
+
+def test_process_source_file_scales_boxes_when_display_jpeg_is_downscaled(
+    tmp_path: Path,
+) -> None:
+    pdf_path = tmp_path / "large.pdf"
+    Image.new("RGB", (1800, 3000), (240, 220, 250)).save(
+        pdf_path, "PDF", resolution=72.0
+    )
+
+    class ScaledBoxOCR:
+        def predict(self, image: Any, max_new_tokens: int = 4096) -> list[Any]:
+            h, w = image.shape[:2]
+            return [
+                FakeResult(
+                    [
+                        {
+                            "block_content": "Artichoke Dip",
+                            "block_label": "text",
+                            "block_order": 0,
+                            "block_bbox": [0, 0, w, h],
+                        }
+                    ],
+                    "# Artichoke Dip",
+                )
+            ]
+
+    pages = run_ocr.process_source_file(
+        pdf_path,
+        ScaledBoxOCR(),
+        run_ocr.DEFAULT_MAX_NEW_TOKENS,
+    )
+    assert len(pages) == 1
+    assert pages[0].display_jpeg is not None
+    with Image.open(io.BytesIO(pages[0].display_jpeg)) as display_img:
+        disp_w, disp_h = display_img.size
+    assert max(disp_w, disp_h) == 1800
+    assert pages[0].blocks[0].box == (0, 0, disp_w, disp_h)
+
+
+def test_release_vram_calls_paddle_empty_cache_when_loaded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+
+    class FakeCuda:
+        def device_count(self) -> int:
+            return 1
+
+        def empty_cache(self) -> None:
+            calls.append("empty_cache")
+
+    fake_paddle = types.SimpleNamespace(
+        device=types.SimpleNamespace(cuda=FakeCuda())
+    )
+    monkeypatch.setitem(sys.modules, "paddle", fake_paddle)
+
+    run_ocr.release_vram()
+
+    assert calls == ["empty_cache"]

@@ -17,7 +17,6 @@ import niquests
 from . import (
     OcrBlock,
     ProcessedPage,
-    cloud_worker,
     collect_images,
     configure_logging,
     logger,
@@ -519,9 +518,8 @@ def seed_file(
 
     # Run OCR before uploading anything to R2 so an OCR failure cannot leave
     # orphaned objects behind.
-    pages = cloud_worker.process_job(
-        image_path.name,
-        data,
+    pages = run_ocr.process_source_file(
+        image_path,
         ocr,
         max_new_tokens,
     )
@@ -820,7 +818,7 @@ def main(argv: list[str] | None = None) -> int:
                     failures += 1
                     logger.exception("Failed to seed %s: %s", image_path, exc)
                 finally:
-                    cloud_worker.release_vram()
+                    run_ocr.release_vram()
         finally:
             if ocr is not None:
                 ocr.close()

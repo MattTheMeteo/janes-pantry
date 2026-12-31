@@ -2,8 +2,6 @@
 
 import argparse
 import base64
-import gc
-import io
 import os
 import re
 import signal
@@ -21,12 +19,9 @@ import niquests
 from . import (
     ProcessedPage,
     configure_logging,
-    encode_display_jpeg_with_size,
     logger,
-    open_prepared_pages,
     positive_int,
     run_ocr,
-    scale_blocks_to_size,
 )
 
 DEFAULT_RETRY_ATTEMPTS = 3
@@ -252,37 +247,6 @@ def download_source_to_path(
     )
 
 
-def download_source(
-    client: niquests.Session,
-    job_id: str,
-    *,
-    max_attempts: int = DEFAULT_RETRY_ATTEMPTS,
-    retry_backoff: float = DEFAULT_RETRY_BACKOFF_SECONDS,
-    stop_event: threading.Event | None = None,
-) -> bytes:
-    """Download a job's source upload into memory (backwards-compatible API)."""
-    url = _job_endpoint(job_id, "source")
-    buffer = io.BytesIO()
-
-    def attempt() -> bytes:
-        buffer.seek(0)
-        buffer.truncate(0)
-        with client.get(url, stream=True, allow_redirects=False) as response:
-            response.raise_for_status()
-            for chunk in response.iter_content(chunk_size=65536):
-                if isinstance(chunk, bytes) and chunk:
-                    buffer.write(chunk)
-        return buffer.getvalue()
-
-    return _retry_call(
-        attempt,
-        description=f"download of job {job_id}",
-        max_attempts=max_attempts,
-        retry_backoff=retry_backoff,
-        stop_event=stop_event,
-    )
-
-
 def _serialize_page(page: ProcessedPage) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "page_number": page.page_number,
@@ -362,50 +326,6 @@ def _source_path_for(temp_dir: Path, filename: str | None) -> Path:
     return source_path
 
 
-def _process_source_file(
-    source_path: Path, ocr: Any, max_new_tokens: int
-) -> list[ProcessedPage]:
-    pages: list[ProcessedPage] = []
-    with open_prepared_pages(source_path, source_path.stem) as prepared_pages:
-        for page in prepared_pages:
-            blocks, markdown, _ = run_ocr.extract_page_ocr(
-                page,
-                ocr,
-                max_new_tokens=max_new_tokens,
-            )
-            encoded_display = encode_display_jpeg_with_size(page)
-            if encoded_display is not None:
-                display_jpeg, source_size, display_size = encoded_display
-                scaled_blocks = scale_blocks_to_size(
-                    blocks, source_size, display_size
-                )
-            else:
-                display_jpeg = None
-                scaled_blocks = tuple(blocks)
-            pages.append(
-                ProcessedPage(
-                    page_number=page.page_number,
-                    page_count=page.page_count,
-                    markdown=markdown,
-                    blocks=scaled_blocks,
-                    display_jpeg=display_jpeg,
-                )
-            )
-    return pages
-
-
-def process_job(
-    filename: str,
-    source_bytes: bytes,
-    ocr: Any,
-    max_new_tokens: int,
-) -> list[ProcessedPage]:
-    with tempfile.TemporaryDirectory(prefix="janes-pantry-") as temp_dir:
-        source_path = _source_path_for(Path(temp_dir), filename)
-        source_path.write_bytes(source_bytes)
-        return _process_source_file(source_path, ocr, max_new_tokens)
-
-
 def sanitize_error_message(error: BaseException | str) -> str:
     """Return a concise, user-visible error without temp paths or tracebacks."""
     if isinstance(error, BaseException):
@@ -415,35 +335,10 @@ def sanitize_error_message(error: BaseException | str) -> str:
     if "Traceback (most recent call last)" in message:
         message = message.rsplit("\n", 1)[-1].strip()
     message = _TEMP_PATH_RE.sub("<upload>", message)
-    message = re.sub(r"/tmp/[^\s'\")\]]+", "<upload>", message)
     message = " ".join(message.split())
     if not message:
         return "OCR worker failed."
     return message[:MAX_ERROR_MESSAGE_LENGTH]
-
-
-def release_vram() -> None:
-    """Collect Python garbage and clear Paddle's CUDA cache when in use."""
-    gc.collect()
-    paddle_module = sys.modules.get("paddle")
-    if paddle_module is None:
-        return
-    try:
-        cuda = getattr(
-            getattr(paddle_module, "device", None),
-            "cuda",
-            None,
-        )
-        if cuda is None:
-            return
-        device_count = getattr(cuda, "device_count", None)
-        if callable(device_count) and device_count() <= 0:
-            return
-        empty_cache = getattr(cuda, "empty_cache", None)
-        if callable(empty_cache):
-            empty_cache()
-    except Exception:  # noqa: BLE001 - best-effort cleanup should never crash worker
-        logger.debug("Could not clear CUDA VRAM cache", exc_info=True)
 
 
 def next_backoff(current: float, *, base: float, maximum: float) -> float:
@@ -608,7 +503,7 @@ def _run_worker_loop(
             logger.error(
                 "Claimed job is missing an id; skipping without reporting failure."
             )
-            release_vram()
+            run_ocr.release_vram()
             if args.once:
                 return 1
             if stop_event.wait(sleep_seconds):
@@ -625,7 +520,7 @@ def _run_worker_loop(
                     source_path,
                     stop_event=stop_event,
                 )
-                pages = _process_source_file(
+                pages = run_ocr.process_source_file(
                     source_path,
                     ocr,
                     args.max_new_tokens,
@@ -692,7 +587,7 @@ def _run_worker_loop(
                         report_exc,
                     )
         finally:
-            release_vram()
+            run_ocr.release_vram()
 
         if args.once:
             return 0 if job_succeeded else 1

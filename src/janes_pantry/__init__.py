@@ -16,7 +16,6 @@ from .storage import (
 from .utils import (
     IMAGE_SUFFIXES,
     collect_images,
-    encode_display_jpeg,
     encode_display_jpeg_with_size,
     normalize_ocr_text,
     open_prepared_pages,
@@ -35,7 +34,6 @@ __all__ = [
     "ProcessedPage",
     "collect_images",
     "configure_logging",
-    "encode_display_jpeg",
     "encode_display_jpeg_with_size",
     "logger",
     "make_log_path",

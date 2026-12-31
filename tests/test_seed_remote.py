@@ -8,7 +8,7 @@ from typing import Any
 import niquests
 from http_mock import mock_response, mount_mock, request_json, request_path
 
-from janes_pantry import IMAGE_SUFFIXES, cloud_worker, run_ocr, seed_remote
+from janes_pantry import IMAGE_SUFFIXES, run_ocr, seed_remote
 from janes_pantry.models import OcrBlock, ProcessedPage
 
 
@@ -184,9 +184,9 @@ def test_force_overwrite_edited_rewrites_recipe(
     recipe_id = _seed_id(payload)
 
     monkeypatch.setattr(
-        cloud_worker,
-        "process_job",
-        lambda filename, data, ocr, max_new_tokens: [_single_page()],
+        run_ocr,
+        "process_source_file",
+        lambda source_path, ocr, max_new_tokens: [_single_page()],
     )
     requests: list[niquests.PreparedRequest] = []
 
@@ -232,9 +232,9 @@ def test_partial_multipage_pdf_seeds_only_missing_pages(
 
     pages = [_single_page(page_number=i, page_count=3) for i in range(1, 4)]
     monkeypatch.setattr(
-        cloud_worker,
-        "process_job",
-        lambda filename, data, ocr, max_new_tokens: pages,
+        run_ocr,
+        "process_source_file",
+        lambda source_path, ocr, max_new_tokens: pages,
     )
     requests: list[niquests.PreparedRequest] = []
 
@@ -275,8 +275,8 @@ def test_seed_file_runs_ocr_before_r2_and_avoids_upload_on_failure(
 
     events: list[str] = []
 
-    def fake_process_job(
-        filename: str, data: bytes, ocr: Any, max_new_tokens: int
+    def fake_process_source_file(
+        source_path: Path, ocr: Any, max_new_tokens: int
     ) -> list[ProcessedPage]:
         events.append("ocr")
         return [_single_page()]
@@ -285,7 +285,7 @@ def test_seed_file_runs_ocr_before_r2_and_avoids_upload_on_failure(
         events.append(f"{request.method} {request_path(request)}")
         return mock_response(200, json_body={"success": True})
 
-    monkeypatch.setattr(cloud_worker, "process_job", fake_process_job)
+    monkeypatch.setattr(run_ocr, "process_source_file", fake_process_source_file)
     client = _client_with_handler(handler)
     with client:
         count = seed_remote.seed_file(
@@ -303,13 +303,13 @@ def test_seed_file_runs_ocr_before_r2_and_avoids_upload_on_failure(
 
     events.clear()
 
-    def failing_process_job(
-        filename: str, data: bytes, ocr: Any, max_new_tokens: int
+    def failing_process_source_file(
+        source_path: Path, ocr: Any, max_new_tokens: int
     ) -> list[ProcessedPage]:
         events.append("ocr")
         raise RuntimeError("OCR failed")
 
-    monkeypatch.setattr(cloud_worker, "process_job", failing_process_job)
+    monkeypatch.setattr(run_ocr, "process_source_file", failing_process_source_file)
     client = _client_with_handler(handler)
     with client:
         try:
@@ -340,14 +340,14 @@ def test_duplicate_identical_files_in_one_run_only_processed_once(
 
     ocr_calls = 0
 
-    def fake_process_job(
-        filename: str, data: bytes, ocr: Any, max_new_tokens: int
+    def fake_process_source_file(
+        source_path: Path, ocr: Any, max_new_tokens: int
     ) -> list[ProcessedPage]:
         nonlocal ocr_calls
         ocr_calls += 1
         return [_single_page()]
 
-    monkeypatch.setattr(cloud_worker, "process_job", fake_process_job)
+    monkeypatch.setattr(run_ocr, "process_source_file", fake_process_source_file)
     client = _client_with_handler(
         lambda request: mock_response(200, json_body={"success": True})
     )
@@ -578,7 +578,7 @@ def test_main_releases_vram_between_files_and_passes_metadata(
     monkeypatch.setattr(run_ocr, "build_ocr", lambda **kwargs: DummyOCR())
     monkeypatch.setattr(seed_remote, "seed_file", fake_seed_file)
     monkeypatch.setattr(
-        cloud_worker, "release_vram", lambda: events.append("release_vram")
+        run_ocr, "release_vram", lambda: events.append("release_vram")
     )
 
     rc = seed_remote.main(

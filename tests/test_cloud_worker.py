@@ -2,8 +2,6 @@
 
 import base64
 import io
-import sys
-import types
 from typing import Any
 
 import niquests
@@ -11,7 +9,7 @@ import pytest
 from http_mock import mock_response, mount_mock, request_json, request_path
 from PIL import Image
 
-from janes_pantry import cloud_worker, run_ocr
+from janes_pantry import cloud_worker
 from janes_pantry.models import OcrBlock, ProcessedPage
 
 
@@ -267,7 +265,7 @@ def test_build_ocr_failure_does_not_claim_or_fail_jobs(monkeypatch: Any) -> None
     assert requests == []
 
 
-def test_download_source_retries_transport_and_retryable_status() -> None:
+def test_download_source_to_path_streams_and_retries(tmp_path: Any) -> None:
     requests: list[str] = []
 
     def handler(request: niquests.PreparedRequest) -> niquests.Response:
@@ -276,28 +274,6 @@ def test_download_source_retries_transport_and_retryable_status() -> None:
             raise niquests.ConnectionError("network down", request=request)
         if len(requests) == 2:
             return mock_response(429, json_body={"error": "slow down"})
-        return mock_response(200, content=b"source-bytes")
-
-    client = mount_mock(
-        cloud_worker.build_worker_client("https://pantry.example.com", "tok"),
-        handler,
-    )
-    with client:
-        data = cloud_worker.download_source(
-            client, "job-1", retry_backoff=0.0
-        )
-
-    assert data == b"source-bytes"
-    assert len(requests) == 3
-
-
-def test_download_source_to_path_streams_and_retries(tmp_path: Any) -> None:
-    requests: list[str] = []
-
-    def handler(request: niquests.PreparedRequest) -> niquests.Response:
-        requests.append(request_path(request))
-        if len(requests) == 1:
-            return mock_response(503, json_body={"error": "busy"})
         return mock_response(200, content=b"streamed-upload")
 
     destination = tmp_path / "upload.jpg"
@@ -312,7 +288,7 @@ def test_download_source_to_path_streams_and_retries(tmp_path: Any) -> None:
 
     assert result == destination
     assert destination.read_bytes() == b"streamed-upload"
-    assert len(requests) == 2
+    assert len(requests) == 3
 
 
 def test_job_endpoints_reject_empty_id_and_quote_job_id(tmp_path: Any) -> None:
@@ -328,7 +304,7 @@ def test_job_endpoints_reject_empty_id_and_quote_job_id(tmp_path: Any) -> None:
     )
     with client:
         with pytest.raises(ValueError, match="valid id"):
-            cloud_worker.download_source(client, "")
+            cloud_worker.download_source_to_path(client, "", tmp_path / "x.bin")
         with pytest.raises(ValueError, match="valid id"):
             cloud_worker.complete_job(client, "   ", [])
         with pytest.raises(ValueError, match="valid id"):
@@ -390,65 +366,6 @@ def test_complete_job_forwards_claim_token_only_when_present() -> None:
     assert "claim_token" not in bodies[1]
 
 
-def test_process_job_encodes_display_jpeg_for_pdf_and_skips_for_jpeg(tmp_path: Any) -> None:
-    pdf_path = tmp_path / "card.pdf"
-    Image.new("RGB", (120, 80), (240, 220, 250)).save(pdf_path, "PDF")
-
-    pages = cloud_worker.process_job(
-        "card.pdf", pdf_path.read_bytes(), FakeOCR(), run_ocr.DEFAULT_MAX_NEW_TOKENS
-    )
-    assert len(pages) == 1
-    assert pages[0].display_jpeg is not None
-    assert pages[0].display_jpeg.startswith(b"\xff\xd8")
-
-    jpg_pages = cloud_worker.process_job(
-        "card.jpg", _jpeg_bytes(), FakeOCR(), run_ocr.DEFAULT_MAX_NEW_TOKENS
-    )
-    assert len(jpg_pages) == 1
-    assert jpg_pages[0].display_jpeg is None
-
-
-def test_process_job_scales_boxes_when_display_jpeg_is_downscaled(
-    tmp_path: Any,
-) -> None:
-    pdf_path = tmp_path / "large.pdf"
-    # Save a large PDF so rendered OCR image (3000px long edge) exceeds the
-    # 1800px display JPEG cap.
-    Image.new("RGB", (1800, 3000), (240, 220, 250)).save(
-        pdf_path, "PDF", resolution=72.0
-    )
-
-    class ScaledBoxOCR:
-        def predict(self, image: Any, max_new_tokens: int = 4096) -> list[Any]:
-            h, w = image.shape[:2]
-            return [
-                FakeResult(
-                    [
-                        {
-                            "block_content": "Artichoke Dip",
-                            "block_label": "text",
-                            "block_order": 0,
-                            "block_bbox": [0, 0, w, h],
-                        }
-                    ],
-                    "# Artichoke Dip",
-                )
-            ]
-
-    pages = cloud_worker.process_job(
-        "large.pdf",
-        pdf_path.read_bytes(),
-        ScaledBoxOCR(),
-        run_ocr.DEFAULT_MAX_NEW_TOKENS,
-    )
-    assert len(pages) == 1
-    assert pages[0].display_jpeg is not None
-    with Image.open(io.BytesIO(pages[0].display_jpeg)) as display_img:
-        disp_w, disp_h = display_img.size
-    assert max(disp_w, disp_h) == 1800
-    assert pages[0].blocks[0].box == (0, 0, disp_w, disp_h)
-
-
 @pytest.mark.parametrize(
     ("raw_name", "expected"),
     [
@@ -469,11 +386,11 @@ def test_sanitize_filename_rejects_dots_and_traversal(
 
 
 @pytest.mark.parametrize("filename", ["", ".", "..", "../../evil.jpg"])
-def test_process_job_writes_sanitized_filename_inside_temp_dir(filename: str) -> None:
-    pages = cloud_worker.process_job(
-        filename, _jpeg_bytes(), FakeOCR(), run_ocr.DEFAULT_MAX_NEW_TOKENS
-    )
-    assert len(pages) == 1
+def test_source_path_for_keeps_sanitized_filename_inside_temp_dir(
+    tmp_path: Any, filename: str
+) -> None:
+    path = cloud_worker._source_path_for(tmp_path, filename)
+    assert path.parent == tmp_path.resolve()
 
 
 def test_sanitize_error_message_strips_temp_paths_and_tracebacks() -> None:
@@ -650,28 +567,6 @@ def test_main_claim_auth_error_fails_fast(monkeypatch: Any) -> None:
 
     assert result == 1
     assert claim_calls == 1
-
-
-def test_release_vram_calls_paddle_empty_cache_when_loaded(
-    monkeypatch: Any,
-) -> None:
-    calls: list[str] = []
-
-    class FakeCuda:
-        def device_count(self) -> int:
-            return 1
-
-        def empty_cache(self) -> None:
-            calls.append("empty_cache")
-
-    fake_paddle = types.SimpleNamespace(
-        device=types.SimpleNamespace(cuda=FakeCuda())
-    )
-    monkeypatch.setitem(sys.modules, "paddle", fake_paddle)
-
-    cloud_worker.release_vram()
-
-    assert calls == ["empty_cache"]
 
 
 def test_complete_job_serializes_blocks_and_display_image() -> None:

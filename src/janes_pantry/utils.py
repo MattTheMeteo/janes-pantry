@@ -120,23 +120,6 @@ def encode_display_jpeg_with_size(
     return buffer.getvalue(), source_size, display_size
 
 
-def encode_display_jpeg(
-    page: PreparedPage,
-    *,
-    max_dimension: int = 1800,
-    quality: int = 84,
-    always: bool = False,
-) -> bytes | None:
-    """Encode a browser-friendly JPEG for HEIC/PDF/TIFF/BMP pages."""
-    encoded = encode_display_jpeg_with_size(
-        page,
-        max_dimension=max_dimension,
-        quality=quality,
-        always=always,
-    )
-    return encoded[0] if encoded is not None else None
-
-
 def scale_blocks_to_size(
     blocks: Sequence[OcrBlock],
     source_size: tuple[int, int],
@@ -224,8 +207,7 @@ def open_prepared_pages(
                         pil_image.thumbnail(
                             (max_pdf_edge, max_pdf_edge), Image.Resampling.LANCZOS
                         )
-                    rgb = np.asarray(pil_image)
-                    bgr = np.ascontiguousarray(rgb[:, :, ::-1])
+                    bgr = _image_to_bgr(pil_image)
                     prefix = (
                         base_prefix
                         if page_count == 1
