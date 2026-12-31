@@ -2,13 +2,13 @@
 
 import base64
 import io
-import json
 import sys
 import types
 from typing import Any
 
-import httpx
+import niquests
 import pytest
+from http_mock import mock_response, mount_mock, request_json, request_path
 from PIL import Image
 
 from janes_pantry import cloud_worker, run_ocr
@@ -51,10 +51,10 @@ def _jpeg_bytes() -> bytes:
 
 
 def _install_mock_worker_client(monkeypatch: Any, handler: Any) -> None:
-    def fake_build_client(*args: Any, **kwargs: Any) -> httpx.Client:
-        return httpx.Client(
-            base_url="https://pantry.example.com",
-            transport=httpx.MockTransport(handler),
+    def fake_build_client(*args: Any, **kwargs: Any) -> niquests.Session:
+        return mount_mock(
+            niquests.Session(base_url="https://pantry.example.com"),
+            handler,
         )
 
     monkeypatch.setattr(cloud_worker, "build_worker_client", fake_build_client)
@@ -72,17 +72,23 @@ def _clear_worker_env(monkeypatch: Any) -> None:
 def test_worker_client_sets_auth_and_access_headers() -> None:
     captured_headers: dict[str, str] = {}
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        captured_headers.update(dict(request.headers))
-        return httpx.Response(200, json={"job": {"id": "job-1", "filename": "a.jpg"}})
+    def handler(request: niquests.PreparedRequest) -> niquests.Response:
+        captured_headers.update(
+            {k.lower(): v for k, v in request.headers.items()}
+        )
+        return mock_response(
+            200, json_body={"job": {"id": "job-1", "filename": "a.jpg"}}
+        )
 
-    client = cloud_worker.build_worker_client(
-        "https://pantry.example.com/",
-        "secret-token",
-        cf_access_client_id="client-id",
-        cf_access_client_secret="client-secret",
+    client = mount_mock(
+        cloud_worker.build_worker_client(
+            "https://pantry.example.com/",
+            "secret-token",
+            cf_access_client_id="client-id",
+            cf_access_client_secret="client-secret",
+        ),
+        handler,
     )
-    client._transport = httpx.MockTransport(handler)
     with client:
         job = cloud_worker.claim_job(client)
 
@@ -112,12 +118,14 @@ def test_worker_client_rejects_half_configured_cf_access(
 def test_claim_job_flags_auth_and_cloudflare_redirect(
     status: int, caplog: pytest.LogCaptureFixture
 ) -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: niquests.PreparedRequest) -> niquests.Response:
         headers = {"location": "https://team.cloudflareaccess.com/login"} if status == 302 else {}
-        return httpx.Response(status, headers=headers, json={"error": "nope"})
+        return mock_response(status, headers=headers, json_body={"error": "nope"})
 
-    client = cloud_worker.build_worker_client("https://pantry.example.com", "tok")
-    client._transport = httpx.MockTransport(handler)
+    client = mount_mock(
+        cloud_worker.build_worker_client("https://pantry.example.com", "tok"),
+        handler,
+    )
     with (
         client,
         caplog.at_level("ERROR", logger="janes_pantry"),
@@ -131,11 +139,15 @@ def test_claim_job_flags_auth_and_cloudflare_redirect(
 
 
 def test_claim_job_503_is_fatal() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(503, json={"error": "WORKER_TOKEN is not configured"})
+    def handler(request: niquests.PreparedRequest) -> niquests.Response:
+        return mock_response(
+            503, json_body={"error": "WORKER_TOKEN is not configured"}
+        )
 
-    client = cloud_worker.build_worker_client("https://pantry.example.com", "tok")
-    client._transport = httpx.MockTransport(handler)
+    client = mount_mock(
+        cloud_worker.build_worker_client("https://pantry.example.com", "tok"),
+        handler,
+    )
     with client, pytest.raises(cloud_worker.WorkerFatalError):
         cloud_worker.claim_job(client)
 
@@ -235,9 +247,9 @@ def test_build_ocr_failure_does_not_claim_or_fail_jobs(monkeypatch: Any) -> None
     )
     requests: list[tuple[str, str]] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        requests.append((request.method, request.url.path))
-        return httpx.Response(200, json={"job": None})
+    def handler(request: niquests.PreparedRequest) -> niquests.Response:
+        requests.append((request.method or "", request_path(request)))
+        return mock_response(200, json_body={"job": None})
 
     _install_mock_worker_client(monkeypatch, handler)
 
@@ -258,16 +270,18 @@ def test_build_ocr_failure_does_not_claim_or_fail_jobs(monkeypatch: Any) -> None
 def test_download_source_retries_transport_and_retryable_status() -> None:
     requests: list[str] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        requests.append(request.url.path)
+    def handler(request: niquests.PreparedRequest) -> niquests.Response:
+        requests.append(request_path(request))
         if len(requests) == 1:
-            raise httpx.ConnectError("network down", request=request)
+            raise niquests.ConnectionError("network down", request=request)
         if len(requests) == 2:
-            return httpx.Response(429, json={"error": "slow down"})
-        return httpx.Response(200, content=b"source-bytes")
+            return mock_response(429, json_body={"error": "slow down"})
+        return mock_response(200, content=b"source-bytes")
 
-    client = cloud_worker.build_worker_client("https://pantry.example.com", "tok")
-    client._transport = httpx.MockTransport(handler)
+    client = mount_mock(
+        cloud_worker.build_worker_client("https://pantry.example.com", "tok"),
+        handler,
+    )
     with client:
         data = cloud_worker.download_source(
             client, "job-1", retry_backoff=0.0
@@ -280,15 +294,17 @@ def test_download_source_retries_transport_and_retryable_status() -> None:
 def test_download_source_to_path_streams_and_retries(tmp_path: Any) -> None:
     requests: list[str] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        requests.append(request.url.path)
+    def handler(request: niquests.PreparedRequest) -> niquests.Response:
+        requests.append(request_path(request))
         if len(requests) == 1:
-            return httpx.Response(503, json={"error": "busy"})
-        return httpx.Response(200, content=b"streamed-upload")
+            return mock_response(503, json_body={"error": "busy"})
+        return mock_response(200, content=b"streamed-upload")
 
     destination = tmp_path / "upload.jpg"
-    client = cloud_worker.build_worker_client("https://pantry.example.com", "tok")
-    client._transport = httpx.MockTransport(handler)
+    client = mount_mock(
+        cloud_worker.build_worker_client("https://pantry.example.com", "tok"),
+        handler,
+    )
     with client:
         result = cloud_worker.download_source_to_path(
             client, "job-1", destination, retry_backoff=0.0
@@ -300,14 +316,16 @@ def test_download_source_to_path_streams_and_retries(tmp_path: Any) -> None:
 
 
 def test_job_endpoints_reject_empty_id_and_quote_job_id(tmp_path: Any) -> None:
-    raw_paths: list[bytes] = []
+    raw_paths: list[str] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        raw_paths.append(request.url.raw_path)
-        return httpx.Response(200, content=b"ok")
+    def handler(request: niquests.PreparedRequest) -> niquests.Response:
+        raw_paths.append(request.path_url)
+        return mock_response(200, content=b"ok")
 
-    client = cloud_worker.build_worker_client("https://pantry.example.com", "tok")
-    client._transport = httpx.MockTransport(handler)
+    client = mount_mock(
+        cloud_worker.build_worker_client("https://pantry.example.com", "tok"),
+        handler,
+    )
     with client:
         with pytest.raises(ValueError, match="valid id"):
             cloud_worker.download_source(client, "")
@@ -319,22 +337,24 @@ def test_job_endpoints_reject_empty_id_and_quote_job_id(tmp_path: Any) -> None:
             client, "job/1?x", tmp_path / "source.bin"
         )
 
-    assert raw_paths == [b"/api/worker/jobs/job%2F1%3Fx/source"]
+    assert raw_paths == ["/api/worker/jobs/job%2F1%3Fx/source"]
 
 
 def test_complete_job_retries_5xx_and_429() -> None:
     requests: list[dict[str, Any]] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        requests.append(json.loads(request.content.decode("utf-8")))
+    def handler(request: niquests.PreparedRequest) -> niquests.Response:
+        requests.append(request_json(request))
         if len(requests) == 1:
-            return httpx.Response(500, json={"error": "boom"})
+            return mock_response(500, json_body={"error": "boom"})
         if len(requests) == 2:
-            return httpx.Response(429, json={"error": "slow down"})
-        return httpx.Response(200, json={"ok": True})
+            return mock_response(429, json_body={"error": "slow down"})
+        return mock_response(200, json_body={"ok": True})
 
-    client = cloud_worker.build_worker_client("https://pantry.example.com", "tok")
-    client._transport = httpx.MockTransport(handler)
+    client = mount_mock(
+        cloud_worker.build_worker_client("https://pantry.example.com", "tok"),
+        handler,
+    )
     page = ProcessedPage(
         page_number=1,
         page_count=1,
@@ -353,12 +373,14 @@ def test_complete_job_retries_5xx_and_429() -> None:
 def test_complete_job_forwards_claim_token_only_when_present() -> None:
     bodies: list[dict[str, Any]] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        bodies.append(json.loads(request.content.decode("utf-8")))
-        return httpx.Response(200, json={"ok": True})
+    def handler(request: niquests.PreparedRequest) -> niquests.Response:
+        bodies.append(request_json(request))
+        return mock_response(200, json_body={"ok": True})
 
-    client = cloud_worker.build_worker_client("https://pantry.example.com", "tok")
-    client._transport = httpx.MockTransport(handler)
+    client = mount_mock(
+        cloud_worker.build_worker_client("https://pantry.example.com", "tok"),
+        handler,
+    )
     page = ProcessedPage(page_number=1, page_count=1, markdown="# Soup\n", blocks=())
     with client:
         cloud_worker.complete_job(client, "job-1", [page], claim_token="ct-123")
@@ -475,19 +497,19 @@ def test_main_once_returns_1_and_sanitizes_fail_message(monkeypatch: Any) -> Non
     monkeypatch.setattr(cloud_worker.run_ocr, "build_ocr", lambda *, device: ocr)
     fail_payloads: list[dict[str, Any]] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        path = request.url.path
+    def handler(request: niquests.PreparedRequest) -> niquests.Response:
+        path = request_path(request)
         if request.method == "POST" and path == "/api/worker/claim":
-            return httpx.Response(
+            return mock_response(
                 200,
-                json={"job": {"id": "job-1", "filename": "broken.jpg"}},
+                json_body={"job": {"id": "job-1", "filename": "broken.jpg"}},
             )
         if request.method == "GET" and path == "/api/worker/jobs/job-1/source":
-            return httpx.Response(200, content=b"not-an-image")
+            return mock_response(200, content=b"not-an-image")
         if request.method == "POST" and path == "/api/worker/jobs/job-1/fail":
-            fail_payloads.append(json.loads(request.content.decode("utf-8")))
-            return httpx.Response(200, json={"ok": True})
-        return httpx.Response(404)
+            fail_payloads.append(request_json(request))
+            return mock_response(200, json_body={"ok": True})
+        return mock_response(404)
 
     _install_mock_worker_client(monkeypatch, handler)
     result = cloud_worker.main(
@@ -517,13 +539,13 @@ def test_main_complete_400_does_not_double_fail(monkeypatch: Any) -> None:
     fail_calls = 0
     complete_payload: dict[str, Any] = {}
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: niquests.PreparedRequest) -> niquests.Response:
         nonlocal fail_calls
-        path = request.url.path
+        path = request_path(request)
         if request.method == "POST" and path == "/api/worker/claim":
-            return httpx.Response(
+            return mock_response(
                 200,
-                json={
+                json_body={
                     "job": {
                         "id": "job-1",
                         "filename": "card.jpg",
@@ -532,14 +554,16 @@ def test_main_complete_400_does_not_double_fail(monkeypatch: Any) -> None:
                 },
             )
         if request.method == "GET" and path == "/api/worker/jobs/job-1/source":
-            return httpx.Response(200, content=_jpeg_bytes())
+            return mock_response(200, content=_jpeg_bytes())
         if request.method == "POST" and path == "/api/worker/jobs/job-1/complete":
-            complete_payload.update(json.loads(request.content.decode("utf-8")))
-            return httpx.Response(400, json={"error": "OCR worker returned no pages."})
+            complete_payload.update(request_json(request))
+            return mock_response(
+                400, json_body={"error": "OCR worker returned no pages."}
+            )
         if request.method == "POST" and path == "/api/worker/jobs/job-1/fail":
             fail_calls += 1
-            return httpx.Response(200, json={"ok": True})
-        return httpx.Response(404)
+            return mock_response(200, json_body={"ok": True})
+        return mock_response(404)
 
     _install_mock_worker_client(monkeypatch, handler)
     result = cloud_worker.main(
@@ -569,21 +593,23 @@ def test_main_transient_download_failure_does_not_fail_job(
     source_calls = 0
     fail_calls = 0
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: niquests.PreparedRequest) -> niquests.Response:
         nonlocal source_calls, fail_calls
-        path = request.url.path
+        path = request_path(request)
         if request.method == "POST" and path == "/api/worker/claim":
-            return httpx.Response(
+            return mock_response(
                 200,
-                json={"job": {"id": "job-1", "filename": "card.jpg"}},
+                json_body={"job": {"id": "job-1", "filename": "card.jpg"}},
             )
         if request.method == "GET" and path == "/api/worker/jobs/job-1/source":
             source_calls += 1
-            return httpx.Response(503, json={"error": "temporarily unavailable"})
+            return mock_response(
+                503, json_body={"error": "temporarily unavailable"}
+            )
         if request.method == "POST" and path == "/api/worker/jobs/job-1/fail":
             fail_calls += 1
-            return httpx.Response(200, json={"ok": True})
-        return httpx.Response(404)
+            return mock_response(200, json_body={"ok": True})
+        return mock_response(404)
 
     _install_mock_worker_client(monkeypatch, handler)
     result = cloud_worker.main(
@@ -607,10 +633,10 @@ def test_main_claim_auth_error_fails_fast(monkeypatch: Any) -> None:
     monkeypatch.setattr(cloud_worker.run_ocr, "build_ocr", lambda *, device: ocr)
     claim_calls = 0
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: niquests.PreparedRequest) -> niquests.Response:
         nonlocal claim_calls
         claim_calls += 1
-        return httpx.Response(401, json={"error": "Unauthorized"})
+        return mock_response(401, json_body={"error": "Unauthorized"})
 
     _install_mock_worker_client(monkeypatch, handler)
     result = cloud_worker.main(
@@ -651,12 +677,14 @@ def test_release_vram_calls_paddle_empty_cache_when_loaded(
 def test_complete_job_serializes_blocks_and_display_image() -> None:
     sent_body: dict[str, Any] = {}
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        sent_body.update(json.loads(request.content.decode("utf-8")))
-        return httpx.Response(200, json={"ok": True, "recipe_ids": ["r1"]})
+    def handler(request: niquests.PreparedRequest) -> niquests.Response:
+        sent_body.update(request_json(request))
+        return mock_response(200, json_body={"ok": True, "recipe_ids": ["r1"]})
 
-    client = cloud_worker.build_worker_client("https://pantry.example.com", "tok")
-    client._transport = httpx.MockTransport(handler)
+    client = mount_mock(
+        cloud_worker.build_worker_client("https://pantry.example.com", "tok"),
+        handler,
+    )
     page = ProcessedPage(
         page_number=1,
         page_count=1,

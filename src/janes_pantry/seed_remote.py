@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import httpx
+import niquests
 
 from . import (
     OcrBlock,
@@ -41,6 +41,12 @@ _CONTENT_TYPES = {
 
 _RETRY_ATTEMPTS = 3
 _RETRY_BASE_DELAY = 0.5
+_TRANSPORT_ERRORS = (
+    niquests.exceptions.ConnectionError,
+    niquests.exceptions.Timeout,
+    niquests.exceptions.ChunkedEncodingError,
+    niquests.exceptions.ContentDecodingError,
+)
 VALID_BOXES = ("brown", "green")
 MAX_MEAL_TYPE_LENGTH = 80
 
@@ -64,17 +70,18 @@ def normalize_meal_type(value: str | None) -> str:
     return normalized
 
 
-def build_cloudflare_client(token: str, *, timeout: float = 120.0) -> httpx.Client:
-    return httpx.Client(
+def build_cloudflare_client(
+    token: str, *, timeout: float = 120.0
+) -> niquests.Session:
+    return niquests.Session(
         base_url="https://api.cloudflare.com/client/v4",
         headers={"Authorization": f"Bearer {token}"},
         timeout=timeout,
-        http2=True,
     )
 
 
 def _cloudflare_request(
-    client: httpx.Client,
+    client: niquests.Session,
     path: str,
     *,
     method: str = "GET",
@@ -83,24 +90,26 @@ def _cloudflare_request(
     content_type: str | None = None,
 ) -> Any:
     headers = {"Content-Type": content_type} if content_type else None
-    response: httpx.Response | None = None
+    response: niquests.Response | None = None
     for attempt in range(_RETRY_ATTEMPTS):
         try:
             response = client.request(
                 method,
                 path,
-                content=content,
+                data=content,
                 json=json_body,
                 headers=headers,
+                allow_redirects=False,
             )
-        except httpx.TransportError:
+        except _TRANSPORT_ERRORS:
             if attempt + 1 >= _RETRY_ATTEMPTS:
                 raise
             time.sleep(_RETRY_BASE_DELAY * (2**attempt))
             continue
 
-        retryable_status = response.status_code == 429 or (
-            500 <= response.status_code < 600
+        status_code = response.status_code
+        retryable_status = status_code == 429 or (
+            status_code is not None and 500 <= status_code < 600
         )
         if retryable_status and attempt + 1 < _RETRY_ATTEMPTS:
             time.sleep(_RETRY_BASE_DELAY * (2**attempt))
@@ -109,8 +118,8 @@ def _cloudflare_request(
 
     if response is None:
         raise RuntimeError(f"Cloudflare API request failed for {path}")
-    if response.is_error:
-        detail = response.text[:1500]
+    if not response.ok:
+        detail = (response.text or "")[:1500]
         raise RuntimeError(
             f"Cloudflare API {response.status_code} for {path}: {detail}"
         )
@@ -126,7 +135,7 @@ def _d1_query_path(account_id: str, database_id: str) -> str:
 
 
 def _d1_query_rows(
-    client: httpx.Client,
+    client: niquests.Session,
     account_id: str,
     database_id: str,
     sql: str,
@@ -150,7 +159,7 @@ def _d1_query_rows(
 
 
 def _d1_batch(
-    client: httpx.Client,
+    client: niquests.Session,
     account_id: str,
     database_id: str,
     statements: list[dict[str, Any]],
@@ -167,7 +176,7 @@ def _d1_batch(
 
 
 def fetch_existing_seed_ids(
-    client: httpx.Client, account_id: str, database_id: str
+    client: niquests.Session, account_id: str, database_id: str
 ) -> dict[str, int]:
     """Return existing ``seed-*`` recipe IDs mapped to their source page counts."""
     rows = _d1_query_rows(
@@ -191,7 +200,7 @@ def fetch_existing_seed_ids(
 
 
 def fetch_edited_recipe_ids(
-    client: httpx.Client, account_id: str, database_id: str
+    client: niquests.Session, account_id: str, database_id: str
 ) -> set[str]:
     """Return recipe IDs that have at least one human edit recorded in D1."""
     rows = _d1_query_rows(
@@ -209,7 +218,7 @@ def fetch_edited_recipe_ids(
 
 
 def _r2_put(
-    client: httpx.Client,
+    client: niquests.Session,
     account_id: str,
     bucket: str,
     key: str,
@@ -473,7 +482,7 @@ def _base_id(data: bytes) -> str:
 
 
 def seed_file(
-    client: httpx.Client,
+    client: niquests.Session,
     image_path: Path,
     ocr: Any,
     *,

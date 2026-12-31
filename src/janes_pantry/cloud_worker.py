@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
 
-import httpx
+import niquests
 
 from . import (
     ProcessedPage,
@@ -36,6 +36,12 @@ LOCAL_HTTP_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
 _TEMP_PATH_RE = re.compile(
     r"(?:/tmp|/var/tmp|/private/var/folders|/var/folders)/[^\s'\")\]]+"
+)
+_TRANSPORT_ERRORS = (
+    niquests.exceptions.ConnectionError,
+    niquests.exceptions.Timeout,
+    niquests.exceptions.ChunkedEncodingError,
+    niquests.exceptions.ContentDecodingError,
 )
 
 class WorkerFatalError(Exception):
@@ -91,7 +97,7 @@ def build_worker_client(
     cf_access_client_id: str | None = None,
     cf_access_client_secret: str | None = None,
     timeout: float = 120.0,
-) -> httpx.Client:
+) -> niquests.Session:
     """Create a persistent HTTP client for polling the family website."""
     _validate_cf_access_credentials(cf_access_client_id, cf_access_client_secret)
     headers = {
@@ -101,15 +107,14 @@ def build_worker_client(
     if cf_access_client_id and cf_access_client_secret:
         headers["CF-Access-Client-Id"] = cf_access_client_id
         headers["CF-Access-Client-Secret"] = cf_access_client_secret
-    return httpx.Client(
+    return niquests.Session(
         base_url=base_url.rstrip("/"),
         headers=headers,
         timeout=timeout,
-        http2=True,
     )
 
 
-def _auth_failure_message(client: httpx.Client, status: int) -> str:
+def _auth_failure_message(client: niquests.Session, status: int) -> str:
     if status in _REDIRECT_STATUS_CODES:
         return (
             f"Claim request was redirected (HTTP {status}) to {client.base_url}. "
@@ -125,10 +130,12 @@ def _auth_failure_message(client: httpx.Client, status: int) -> str:
     )
 
 
-def claim_job(client: httpx.Client) -> dict[str, Any] | None:
-    response = client.post("/api/worker/claim", json={})
+def claim_job(client: niquests.Session) -> dict[str, Any] | None:
+    response = client.post("/api/worker/claim", json={}, allow_redirects=False)
     status = response.status_code
-    if status in _REDIRECT_STATUS_CODES or status in {401, 403}:
+    if status is not None and (
+        status in _REDIRECT_STATUS_CODES or status in {401, 403}
+    ):
         message = _auth_failure_message(client, status)
         logger.error(message)
         raise WorkerAuthError(message)
@@ -168,10 +175,11 @@ def _is_cuda_oom(exc: BaseException) -> bool:
 
 def is_transient_error(exc: BaseException) -> bool:
     """Return True for worker/network/CUDA errors that should not fail a job."""
-    if isinstance(exc, httpx.TransportError):
+    if isinstance(exc, _TRANSPORT_ERRORS):
         return True
-    if isinstance(exc, httpx.HTTPStatusError):
-        return _is_retryable_status(exc.response.status_code)
+    if isinstance(exc, niquests.HTTPError):
+        status = exc.response.status_code if exc.response is not None else None
+        return status is not None and _is_retryable_status(status)
     return _is_cuda_oom(exc)
 
 
@@ -215,7 +223,7 @@ def _retry_call[T](
 
 
 def download_source_to_path(
-    client: httpx.Client,
+    client: niquests.Session,
     job_id: str,
     destination: Path,
     *,
@@ -227,11 +235,12 @@ def download_source_to_path(
     url = _job_endpoint(job_id, "source")
 
     def attempt() -> Path:
-        with client.stream("GET", url) as response:
+        with client.get(url, stream=True, allow_redirects=False) as response:
             response.raise_for_status()
             with destination.open("wb") as handle:
-                for chunk in response.iter_bytes():
-                    handle.write(chunk)
+                for chunk in response.iter_content(chunk_size=65536):
+                    if isinstance(chunk, bytes) and chunk:
+                        handle.write(chunk)
         return destination
 
     return _retry_call(
@@ -244,7 +253,7 @@ def download_source_to_path(
 
 
 def download_source(
-    client: httpx.Client,
+    client: niquests.Session,
     job_id: str,
     *,
     max_attempts: int = DEFAULT_RETRY_ATTEMPTS,
@@ -258,10 +267,11 @@ def download_source(
     def attempt() -> bytes:
         buffer.seek(0)
         buffer.truncate(0)
-        with client.stream("GET", url) as response:
+        with client.get(url, stream=True, allow_redirects=False) as response:
             response.raise_for_status()
-            for chunk in response.iter_bytes():
-                buffer.write(chunk)
+            for chunk in response.iter_content(chunk_size=65536):
+                if isinstance(chunk, bytes) and chunk:
+                    buffer.write(chunk)
         return buffer.getvalue()
 
     return _retry_call(
@@ -288,7 +298,7 @@ def _serialize_page(page: ProcessedPage) -> dict[str, Any]:
 
 
 def complete_job(
-    client: httpx.Client,
+    client: niquests.Session,
     job_id: str,
     pages: list[ProcessedPage],
     *,
@@ -305,7 +315,7 @@ def complete_job(
         payload["claim_token"] = claim_token
 
     def attempt() -> Any:
-        response = client.post(url, json=payload)
+        response = client.post(url, json=payload, allow_redirects=False)
         response.raise_for_status()
         return response.json() if response.content else None
 
@@ -318,10 +328,11 @@ def complete_job(
     )
 
 
-def fail_job(client: httpx.Client, job_id: str, message: str) -> None:
+def fail_job(client: niquests.Session, job_id: str, message: str) -> None:
     response = client.post(
         _job_endpoint(job_id, "fail"),
         json={"error": message[:MAX_ERROR_MESSAGE_LENGTH]},
+        allow_redirects=False,
     )
     response.raise_for_status()
 
@@ -547,7 +558,7 @@ def _restore_signal_handlers(previous: list[tuple[int, Any]]) -> None:
 
 
 def _run_worker_loop(
-    client: httpx.Client,
+    client: niquests.Session,
     ocr: Any,
     args: argparse.Namespace,
     stop_event: threading.Event,
@@ -627,9 +638,9 @@ def _run_worker_loop(
                     claim_token=claim_token,
                     stop_event=stop_event,
                 )
-            except httpx.HTTPStatusError as exc:
-                status = exc.response.status_code
-                if 400 <= status < 500:
+            except niquests.HTTPError as exc:
+                status = exc.response.status_code if exc.response is not None else None
+                if status is not None and 400 <= status < 500:
                     logger.error(
                         "Server rejected completion of job %s with HTTP %d; "
                         "treating the job as handled without calling the fail endpoint: %s",
@@ -658,8 +669,10 @@ def _run_worker_loop(
                     job_id,
                     exc,
                 )
-            elif isinstance(exc, httpx.HTTPStatusError) and (
-                exc.response.status_code in {401, 403}
+            elif (
+                isinstance(exc, niquests.HTTPError)
+                and exc.response is not None
+                and exc.response.status_code in {401, 403}
             ):
                 logger.error(
                     "Authentication failed while processing job %s (HTTP %d); "

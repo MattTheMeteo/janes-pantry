@@ -1,12 +1,12 @@
 """Fast tests for the remote seed helper SQL generation and skip-existing logic."""
 
 import hashlib
-import json
 import re
 from pathlib import Path
 from typing import Any
 
-import httpx
+import niquests
+from http_mock import mock_response, mount_mock, request_json, request_path
 
 from janes_pantry import IMAGE_SUFFIXES, cloud_worker, run_ocr, seed_remote
 from janes_pantry.models import OcrBlock, ProcessedPage
@@ -79,17 +79,16 @@ def test_seed_file_skips_existing_without_r2_or_ocr(tmp_path: Path) -> None:
 
     called = False
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: niquests.PreparedRequest) -> niquests.Response:
         nonlocal called
         called = True
-        return httpx.Response(200, json={"success": True})
+        return mock_response(200, json_body={"success": True})
 
     class ShouldNotRunOCR:
         def predict(self, *args: Any, **kwargs: Any) -> Any:
             raise AssertionError("OCR should not run when file is skipped")
 
-    client = seed_remote.build_cloudflare_client("token")
-    client._transport = httpx.MockTransport(handler)
+    client = mount_mock(seed_remote.build_cloudflare_client("token"), handler)
     with client:
         count = seed_remote.seed_file(
             client,
@@ -110,10 +109,8 @@ def _seed_id(payload: bytes) -> str:
     return f"seed-{hashlib.sha256(payload).hexdigest()[:32]}"
 
 
-def _client_with_handler(handler: Any) -> httpx.Client:
-    client = seed_remote.build_cloudflare_client("token")
-    client._transport = httpx.MockTransport(handler)
-    return client
+def _client_with_handler(handler: Any) -> niquests.Session:
+    return mount_mock(seed_remote.build_cloudflare_client("token"), handler)
 
 
 def _single_page(page_number: int = 1, page_count: int = 1) -> ProcessedPage:
@@ -140,12 +137,12 @@ def test_overwrite_existing_refuses_edited_recipes_unless_forced(
     image.write_bytes(payload)
     recipe_id = _seed_id(payload)
 
-    calls: list[httpx.Request] = []
+    calls: list[niquests.PreparedRequest] = []
     warnings: list[str] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: niquests.PreparedRequest) -> niquests.Response:
         calls.append(request)
-        return httpx.Response(200, json={"success": True})
+        return mock_response(200, json_body={"success": True})
 
     class ShouldNotRunOCR:
         def predict(self, *args: Any, **kwargs: Any) -> Any:
@@ -191,11 +188,11 @@ def test_force_overwrite_edited_rewrites_recipe(
         "process_job",
         lambda filename, data, ocr, max_new_tokens: [_single_page()],
     )
-    requests: list[httpx.Request] = []
+    requests: list[niquests.PreparedRequest] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: niquests.PreparedRequest) -> niquests.Response:
         requests.append(request)
-        return httpx.Response(200, json={"success": True})
+        return mock_response(200, json_body={"success": True})
 
     client = _client_with_handler(handler)
     with client:
@@ -216,7 +213,7 @@ def test_force_overwrite_edited_rewrites_recipe(
     assert count == 1
     assert any(request.method == "PUT" for request in requests)
     batch_bodies = [
-        json.loads(request.content.decode("utf-8"))
+        request_json(request)
         for request in requests
         if request.method == "POST"
     ]
@@ -239,11 +236,11 @@ def test_partial_multipage_pdf_seeds_only_missing_pages(
         "process_job",
         lambda filename, data, ocr, max_new_tokens: pages,
     )
-    requests: list[httpx.Request] = []
+    requests: list[niquests.PreparedRequest] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: niquests.PreparedRequest) -> niquests.Response:
         requests.append(request)
-        return httpx.Response(200, json={"success": True})
+        return mock_response(200, json_body={"success": True})
 
     existing_ids = {f"{base_id}-p1": 3}
     client = _client_with_handler(handler)
@@ -261,7 +258,7 @@ def test_partial_multipage_pdf_seeds_only_missing_pages(
 
     assert count == 2
     seeded_ids = {
-        json.loads(request.content.decode("utf-8"))["batch"][0]["params"][0]
+        request_json(request)["batch"][0]["params"][0]
         for request in requests
         if request.method == "POST"
     }
@@ -284,9 +281,9 @@ def test_seed_file_runs_ocr_before_r2_and_avoids_upload_on_failure(
         events.append("ocr")
         return [_single_page()]
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        events.append(f"{request.method} {request.url.path}")
-        return httpx.Response(200, json={"success": True})
+    def handler(request: niquests.PreparedRequest) -> niquests.Response:
+        events.append(f"{request.method} {request_path(request)}")
+        return mock_response(200, json_body={"success": True})
 
     monkeypatch.setattr(cloud_worker, "process_job", fake_process_job)
     client = _client_with_handler(handler)
@@ -352,7 +349,7 @@ def test_duplicate_identical_files_in_one_run_only_processed_once(
 
     monkeypatch.setattr(cloud_worker, "process_job", fake_process_job)
     client = _client_with_handler(
-        lambda request: httpx.Response(200, json={"success": True})
+        lambda request: mock_response(200, json_body={"success": True})
     )
     existing_ids: dict[str, int] = {}
     with client:
@@ -390,10 +387,10 @@ def test_main_defers_build_ocr_when_all_files_are_skipped(
     image.write_bytes(payload)
     recipe_id = _seed_id(payload)
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
+    def handler(request: niquests.PreparedRequest) -> niquests.Response:
+        return mock_response(
             200,
-            json={
+            json_body={
                 "success": True,
                 "result": [
                     {
@@ -439,13 +436,13 @@ def test_cloudflare_request_retries_429_5xx_and_transport_errors(
     monkeypatch.setattr(seed_remote.time, "sleep", sleeps.append)
 
     responses = [
-        httpx.Response(429, text="rate limited"),
-        httpx.Response(503, text="unavailable"),
-        httpx.Response(200, json={"ok": True}),
+        mock_response(429, text="rate limited"),
+        mock_response(503, text="unavailable"),
+        mock_response(200, json_body={"ok": True}),
     ]
     calls = 0
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: niquests.PreparedRequest) -> niquests.Response:
         nonlocal calls
         response = responses[calls]
         calls += 1
@@ -462,12 +459,12 @@ def test_cloudflare_request_retries_429_5xx_and_transport_errors(
     transport_calls = 0
     sleeps.clear()
 
-    def transport_handler(request: httpx.Request) -> httpx.Response:
+    def transport_handler(request: niquests.PreparedRequest) -> niquests.Response:
         nonlocal transport_calls
         transport_calls += 1
         if transport_calls == 1:
-            raise httpx.ConnectError("boom", request=request)
-        return httpx.Response(200, json={"ok": True})
+            raise niquests.ConnectionError("boom", request=request)
+        return mock_response(200, json_body={"ok": True})
 
     client = _client_with_handler(transport_handler)
     with client:
@@ -485,10 +482,10 @@ def test_cloudflare_request_gives_up_after_bounded_retries(
     monkeypatch.setattr(seed_remote.time, "sleep", sleeps.append)
     attempts = 0
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: niquests.PreparedRequest) -> niquests.Response:
         nonlocal attempts
         attempts += 1
-        return httpx.Response(500, text="server error")
+        return mock_response(500, text="server error")
 
     client = _client_with_handler(handler)
     with client:
@@ -563,7 +560,7 @@ def test_main_releases_vram_between_files_and_passes_metadata(
             events.append("close")
 
     def fake_seed_file(
-        client: httpx.Client,
+        client: niquests.Session,
         image_path: Path,
         ocr: Any,
         **kwargs: Any,
@@ -575,7 +572,7 @@ def test_main_releases_vram_between_files_and_passes_metadata(
         return 1
 
     client = _client_with_handler(
-        lambda request: httpx.Response(200, json={"success": True, "result": []})
+        lambda request: mock_response(200, json_body={"success": True, "result": []})
     )
     monkeypatch.setattr(seed_remote, "build_cloudflare_client", lambda *a, **k: client)
     monkeypatch.setattr(run_ocr, "build_ocr", lambda **kwargs: DummyOCR())
