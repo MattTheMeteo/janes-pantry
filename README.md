@@ -61,6 +61,29 @@ op run --env-file=.env.worker.op -- uv run janes-pantry-seed /path/to/photos \
 Optional `--box` (`brown` or `green`) and `--meal-type` (any category name, such as
 `Appetizers` or `Desserts`) flags tag every seeded recipe in the batch.
 
+## Optional post-OCR local LLM structuring
+
+PaddleOCR-VL preserves raw layout blocks (including HTML `<table>`s for two-column
+ingredient lists and multi-line ingredient blocks). Both `janes-pantry-seed` and
+`janes-pantry-worker` accept `--llm-url` / `--llm-model` (or `LLM_BASE_URL` /
+`LLM_MODEL`) pointing at any OpenAI-compatible local server (such as Ollama at
+`http://localhost:11434/v1` or `llama-server`):
+
+```bash
+op run --env-file=.env.worker.op -- uv run janes-pantry-seed /path/to/photos \
+  --box brown --meal-type Appetizers \
+  --llm-url http://localhost:11434/v1 --llm-model qwen2.5:7b
+```
+
+To backfill existing unedited recipes already in D1 (skipping any recipe in
+`recipe_edits` by default), preview with `--dry-run` first and then run:
+
+```bash
+op run --env-file=.env.worker.op -- uv run janes-pantry-structure \
+  --llm-url http://localhost:11434/v1 --llm-model qwen2.5:7b \
+  --only-unstructured --dry-run --limit 3
+```
+
 Seeding is safe by default: files whose deterministic `seed-*` recipe IDs already exist
 in D1 are skipped. To refresh existing recipes, pass `--overwrite-existing`; it updates
 existing recipes that have not been edited, but still refuses to overwrite recipes that

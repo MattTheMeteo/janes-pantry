@@ -21,6 +21,7 @@ from . import (
     configure_logging,
     logger,
     positive_int,
+    recipe_structurer,
     run_ocr,
     validate_max_new_tokens,
 )
@@ -138,12 +139,16 @@ def _d1_query_rows(
     account_id: str,
     database_id: str,
     sql: str,
+    params: list[Any] | None = None,
 ) -> list[dict[str, Any]]:
+    body: dict[str, Any] = {"sql": sql}
+    if params:
+        body["params"] = params
     response = _cloudflare_request(
         client,
         _d1_query_path(account_id, database_id),
         method="POST",
-        json_body={"sql": sql},
+        json_body=body,
     )
     if isinstance(response, dict) and response.get("success") is False:
         raise RuntimeError(f"D1 query failed: {response.get('errors')}")
@@ -255,22 +260,48 @@ def _truncate(text: str, limit: int) -> str:
     return normalized if len(normalized) <= limit else f"{normalized[: limit - 1]}…"
 
 
+_IGNORED_TITLE_LABELS = frozenset(
+    {"number", "footer", "header_image", "footer_image"}
+)
+_PREVIEW_SECTION_HEADINGS = frozenset(
+    {"ingredients", "directions", "instructions", "method"}
+)
+
+
 def _title_from_blocks(blocks: tuple[OcrBlock, ...], fallback: str) -> str:
+    for preferred in ({"paragraph_title", "doc_title"}, {"header"}):
+        for block in blocks:
+            if block.label in preferred:
+                cleaned = recipe_structurer.strip_html(block.text).strip()
+                if cleaned:
+                    return _truncate(cleaned, 160)
     for block in blocks:
-        if block.label in {"paragraph_title", "doc_title"} and block.text.strip():
-            return _truncate(block.text.strip(), 160)
-    for block in blocks:
-        if block.text.strip():
-            return _truncate(block.text.strip().split("\n")[0], 160)
+        if block.label in _IGNORED_TITLE_LABELS:
+            continue
+        cleaned = recipe_structurer.strip_html(block.text).strip()
+        if cleaned:
+            first_line = next(
+                (line.strip() for line in cleaned.splitlines() if line.strip()),
+                "",
+            )
+            if first_line:
+                return _truncate(first_line, 160)
     return _truncate(fallback, 160)
 
 
 def _preview_from_blocks(blocks: tuple[OcrBlock, ...], title: str) -> str:
-    texts = [
-        block.text.strip()
-        for block in blocks
-        if block.text.strip() and block.text.strip() != title
-    ]
+    title_lower = title.strip().lower()
+    texts: list[str] = []
+    for block in blocks:
+        if block.label in _IGNORED_TITLE_LABELS or block.label == "header":
+            continue
+        cleaned = " ".join(recipe_structurer.strip_html(block.text).split())
+        if not cleaned:
+            continue
+        lowered = cleaned.lower()
+        if lowered == title_lower or lowered in _PREVIEW_SECTION_HEADINGS:
+            continue
+        texts.append(cleaned)
     return _truncate(" · ".join(texts), 240)
 
 
@@ -290,7 +321,11 @@ def _page_statements(
     box: str = "",
 ) -> list[dict[str, Any]]:
     now = _utc_timestamp()
-    title = _title_from_blocks(page.blocks, Path(source_filename).stem)
+    title = (
+        _truncate(page.title.strip(), 160)
+        if page.title and page.title.strip()
+        else _title_from_blocks(page.blocks, Path(source_filename).stem)
+    )
     preview = _preview_from_blocks(page.blocks, title)
     normalized_meal_type = normalize_meal_type(meal_type)
     normalized_box = normalize_box(box)
@@ -496,6 +531,7 @@ def seed_file(
     edited_ids: set[str] | None = None,
     overwrite_existing: bool = False,
     force_overwrite_edited: bool = False,
+    llm_agent: recipe_structurer.RecipeStructurerAgent | None = None,
 ) -> int:
     normalized_meal_type = normalize_meal_type(meal_type)
     normalized_box = normalize_box(box)
@@ -560,6 +596,17 @@ def seed_file(
         )
     if not page_plan:
         return 0
+
+    if llm_agent is not None:
+        structured = recipe_structurer.structure_pages_best_effort(
+            [page for _, page in page_plan],
+            agent=llm_agent,
+            source_filename=image_path.name,
+        )
+        page_plan = [
+            (recipe_id, page)
+            for (recipe_id, _), page in zip(page_plan, structured, strict=True)
+        ]
 
     object_key = f"originals/seed/{digest[:24]}/{_safe_filename(image_path.name)}"
     _r2_put(
@@ -695,6 +742,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "edits in recipe_edits"
         ),
     )
+    recipe_structurer.add_llm_arguments(parser)
     return parser.parse_args(argv)
 
 
@@ -728,10 +776,18 @@ def main(argv: list[str] | None = None) -> int:
         meal_type = normalize_meal_type(args.meal_type)
         box = normalize_box(args.box)
         max_new_tokens = validate_max_new_tokens(args.max_new_tokens)
+        llm_config = recipe_structurer.resolve_llm_config(args)
         images = collect_images(args.paths)
     except (ValueError, FileNotFoundError) as exc:
         logger.error("Input validation failed: %s", exc)
         return 2
+
+    if llm_config is not None:
+        logger.info(
+            "Post-OCR LLM structuring enabled (model=%s, url=%s)",
+            llm_config.model,
+            llm_config.base_url,
+        )
 
     logger.info(
         "Seeding %d file(s) into D1 database %s (bucket %s)",
@@ -743,6 +799,11 @@ def main(argv: list[str] | None = None) -> int:
     failures = 0
     seeded_pages = 0
     ocr: Any | None = None
+    llm_agent = (
+        recipe_structurer.build_structurer_agent(llm_config)
+        if llm_config is not None
+        else None
+    )
     with build_cloudflare_client(args.token) as client:
         try:
             existing_ids = fetch_existing_seed_ids(
@@ -813,6 +874,7 @@ def main(argv: list[str] | None = None) -> int:
                         edited_ids=edited_ids,
                         overwrite_existing=args.overwrite_existing,
                         force_overwrite_edited=args.force_overwrite_edited,
+                        llm_agent=llm_agent,
                     )
                 except Exception as exc:  # noqa: BLE001 - keep seeding remaining files
                     failures += 1

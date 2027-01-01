@@ -21,6 +21,7 @@ from . import (
     configure_logging,
     logger,
     positive_int,
+    recipe_structurer,
     run_ocr,
 )
 
@@ -254,6 +255,8 @@ def _serialize_page(page: ProcessedPage) -> dict[str, Any]:
         "markdown": page.markdown,
         "blocks": [block.to_dict() for block in page.blocks],
     }
+    if page.title:
+        payload["title"] = page.title
     if page.display_jpeg is not None:
         payload["display_image_base64"] = base64.b64encode(page.display_jpeg).decode(
             "ascii"
@@ -408,6 +411,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Claim and process at most one job, then exit",
     )
+    recipe_structurer.add_llm_arguments(parser)
     args = parser.parse_args(raw_argv)
     if args.token is None:
         args.token = os.environ.get("WORKER_TOKEN")
@@ -417,7 +421,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         args.cf_access_client_secret = os.environ.get("CF_ACCESS_CLIENT_SECRET")
     args.cli_secrets = [
         flag
-        for flag in ("--token", "--cf-access-client-secret")
+        for flag in ("--token", "--cf-access-client-secret", "--llm-api-key")
         if _flag_provided(raw_argv, flag)
     ]
     return args
@@ -457,6 +461,8 @@ def _run_worker_loop(
     ocr: Any,
     args: argparse.Namespace,
     stop_event: threading.Event,
+    *,
+    llm_agent: recipe_structurer.RecipeStructurerAgent | None = None,
 ) -> int:
     base_sleep = max(0.5, args.poll_interval)
     max_sleep = max(base_sleep, args.max_poll_interval)
@@ -525,6 +531,11 @@ def _run_worker_loop(
                     ocr,
                     args.max_new_tokens,
                 )
+            pages = recipe_structurer.structure_pages_best_effort(
+                pages,
+                agent=llm_agent,
+                source_filename=filename,
+            )
             try:
                 complete_job(
                     client,
@@ -617,9 +628,17 @@ def main(argv: list[str] | None = None) -> int:
         validate_worker_url(
             args.url, allow_insecure_http=bool(args.allow_insecure_http)
         )
+        llm_config = recipe_structurer.resolve_llm_config(args)
     except ValueError as exc:
         logger.error("%s", exc)
         return 2
+
+    if llm_config is not None:
+        logger.info(
+            "Post-OCR LLM structuring enabled (model=%s, url=%s)",
+            llm_config.model,
+            llm_config.base_url,
+        )
 
     for flag in getattr(args, "cli_secrets", []):
         logger.warning(
@@ -642,6 +661,11 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 1
 
+        llm_agent = (
+            recipe_structurer.build_structurer_agent(llm_config)
+            if llm_config is not None
+            else None
+        )
         try:
             with build_worker_client(
                 args.url,
@@ -649,7 +673,13 @@ def main(argv: list[str] | None = None) -> int:
                 cf_access_client_id=args.cf_access_client_id,
                 cf_access_client_secret=args.cf_access_client_secret,
             ) as client:
-                return _run_worker_loop(client, ocr, args, stop_event)
+                return _run_worker_loop(
+                    client,
+                    ocr,
+                    args,
+                    stop_event,
+                    llm_agent=llm_agent,
+                )
         finally:
             ocr.close()
     finally:

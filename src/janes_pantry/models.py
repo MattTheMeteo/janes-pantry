@@ -45,3 +45,4 @@ class ProcessedPage:
     markdown: str
     blocks: tuple[OcrBlock, ...]
     display_jpeg: bytes | None = None
+    title: str | None = None
