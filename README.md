@@ -54,9 +54,14 @@ recipes/blocks into the production D1 database. Prefer environment variables inj
 1Password items:
 
 ```bash
-op run --env-file=.env.worker.op -- uv run janes-pantry-seed /path/to/photos \
+op run --env-file=.env.worker.op -- env LD_LIBRARY_PATH=/usr/lib/wsl/lib \
+  uv run janes-pantry-seed /path/to/photos \
   --box brown --meal-type Appetizers
 ```
+
+On WSL2, `env LD_LIBRARY_PATH=/usr/lib/wsl/lib` is passed after `--` so PaddlePaddle can
+find `libcuda.so` (the setgid `op` binary strips `LD_LIBRARY_PATH` from the outer
+environment); omit `env LD_LIBRARY_PATH=/usr/lib/wsl/lib` on native Linux.
 
 Optional `--box` (`brown` or `green`) and `--meal-type` (any category name, such as
 `Appetizers` or `Desserts`) flags tag every seeded recipe in the batch.
@@ -70,7 +75,8 @@ ingredient lists and multi-line ingredient blocks). Both `janes-pantry-seed` and
 `http://localhost:11434/v1` or `llama-server`):
 
 ```bash
-op run --env-file=.env.worker.op -- uv run janes-pantry-seed /path/to/photos \
+op run --env-file=.env.worker.op -- env LD_LIBRARY_PATH=/usr/lib/wsl/lib \
+  uv run janes-pantry-seed /path/to/photos \
   --box brown --meal-type Appetizers \
   --llm-url http://localhost:11434/v1 --llm-model qwen2.5:7b
 ```
@@ -104,7 +110,8 @@ Prefer environment variables injected by 1Password over passing secrets on CLI f
 warning):
 
 ```bash
-op run --env-file=.env.worker.op -- uv run janes-pantry-worker \
+op run --env-file=.env.worker.op -- env LD_LIBRARY_PATH=/usr/lib/wsl/lib \
+  uv run janes-pantry-worker \
   --url https://pantry.yourdomain.com
 ```
 
